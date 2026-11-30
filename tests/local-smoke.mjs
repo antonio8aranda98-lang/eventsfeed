@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-const base='http://127.0.0.1:5173/api/';
+const origin=process.env.EVENTSFEED_TEST_ORIGIN || 'http://127.0.0.1:5173';
+if(!['127.0.0.1','localhost'].includes(new URL(origin).hostname))throw Error('Local smoke tests must use a local preview.');
+const base=origin+'/api/';
 const code=readFileSync('.dev.vars','utf8').match(/^ADMIN_PASSWORD=(.+)$/m)?.[1];
-async function request(path,body,cookie,expected=200){const res=await fetch(base+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',Origin:'http://127.0.0.1:5173',...(cookie?{cookie}:{})},body:body?JSON.stringify(body):undefined});const data=await res.json();assert.equal(res.status,expected,JSON.stringify(data));return {data,cookie:res.headers.get('set-cookie')?.split(';')[0]};}
+async function request(path,body,cookie,expected=200){const res=await fetch(base+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json',Origin:origin,...(cookie?{cookie}:{})},body:body?JSON.stringify(body):undefined});const data=await res.json();assert.equal(res.status,expected,JSON.stringify(data));return {data,cookie:res.headers.get('set-cookie')?.split(';')[0]};}
 const admin=(await request('login',{code})).cookie;
 const event=(await request('events',{name:'Prueba local · 100 presentes y 20 pendientes ficticios'},admin)).data.id;
 const profiles=['POR','POR','LI','LI','DFC','DFC','DFC','LD','LD','MCD','MCD','MC','MC','MC','EI','EI','ED','ED','DC','DC'];
@@ -21,6 +23,15 @@ await request('team-settings',{event,version:state.event.teamSettingsVersion,tea
 const styled=(await request('state',undefined,coaches[0])).data;
 assert.equal(styled.event.teamSettings['1'].name,'Azul local');assert.equal(styled.event.teamSettings['1'].color,'#2468ac');assert.equal(styled.event.rosterRevision,styleRevision);assert.equal(styled.players.length,20);
 await request('team-settings',{event,version:0,teams:[{id:1,name:'Stale',color:'#000000'}]},admin,409);
+const formPlayer=(await request('state',undefined,coaches[0])).data.players[0];
+const formDraft={club:'Club ficticio',league:'Primera juvenil',weightKg:null,heightCm:null,english:'',degree:'',grades:Object.fromEntries(['eso3','eso4','bach1','bach2','fp1','fp2'].map(key=>[key,{kind:'',value:null}])),video:'',budgetAnnualEUR:null};
+let exitResponse=(await request('exit-form',{player:formPlayer.id,version:0,submit:false,data:formDraft},coaches[0])).data.form;
+assert.equal(exitResponse.status,'draft');assert.equal((await request('state',undefined,coaches[0])).data.players.find(p=>p.id===formPlayer.id).exitForm.status,'draft');
+const formAnswers={...formDraft,weightKg:72.5,heightCm:180,english:'b2',degree:'Ingeniería',video:'footage',budgetAnnualEUR:12500,grades:Object.fromEntries(['eso3','eso4','bach1','bach2','fp1','fp2'].map((key,i)=>[key,i<2?{kind:'grade',value:7.5}:{kind:'not_taken',value:null}]))};
+exitResponse=(await request('exit-form',{player:formPlayer.id,version:1,submit:true,data:formAnswers},coaches[0])).data.form;
+assert.equal(exitResponse.status,'submitted');assert.equal((await request('exit-form?player='+formPlayer.id,undefined,coaches[0])).data.form.data.budgetAnnualEUR,12500);
+await request('exit-form?player='+formPlayer.id,undefined,coaches[1],403);
+const exportedForms=(await request('exit-forms?event='+event,undefined,admin)).data.forms;assert.equal(exportedForms[0].data.degree,'Ingeniería');
 const p=state.players.find(p=>p.team===1);await request('news',{event,player:p.id,kind:'goal',requestId:crypto.randomUUID()},coaches[0]);
 const speakerCode=(await request('access',{event,team:0},admin)).data.code;assert(/^[1-9][0-9]{3}$/.test(speakerCode));assert(!accessPins.has(speakerCode));const speaker=(await request('login',{code:speakerCode})).cookie;const speech=(await request('state',undefined,speaker)).data;assert.equal(speech.players.length,0);assert.equal(speech.news.length,1);await request('announce',{id:speech.news[0].id,announced:true},speaker);
 state=(await request('state?event='+event,undefined,admin)).data;
@@ -29,5 +40,6 @@ state=(await request('state?event='+event,undefined,admin)).data;
 const reduced=(await request('organize',{event,teamCount:3,revision:state.event.rosterRevision},admin)).data;assert.deepEqual(reduced.teams.map(t=>t.count),[17,17,16]);
 await request('state',undefined,coaches[4],401);
 state=(await request('state?event='+event,undefined,admin)).data;assert.equal(state.event.teamCount,3);assert.equal(state.event.teamSettings['1'].name,'Azul local');assert.equal(state.event.teamSettings['5'].name,'Quinto local');assert.equal(state.players.filter(p=>p.evaluation).length,5);assert(state.players.filter(p=>p.attendance==='absent').every(p=>p.team===0));
+assert.equal(state.players.find(p=>p.id===formPlayer.id).exitForm.status,'submitted');
 const late=state.players.find(p=>p.attendance==='absent');await request('player',{id:late.id,version:late.version,attendance:'present',team:1},admin);
 console.log('PASS: close 20 pending automatically + late arrival; real HTTP + D1 — 100 attendees → 5 teams of 20; 50 attendees → 3 teams of 17/17/16; 5 coach sessions, evaluations retained, removed access revoked, speaker feed working.');

@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { categories, demoState, MIN_TEAMS, MAX_TEAMS, parseTeamSettings, mergeTeamSettings } from './model';
 import { allocatePlayers } from './allocation';
+import { normalizeExitAnswers } from './exit-form';
 const encoder = new TextEncoder();
 export async function hash(s: string) { return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(s)))).map(x => x.toString(16).padStart(2, '0')).join(''); }
 function db() { if (!env.DB)
@@ -111,13 +112,46 @@ async function route(req: Request, path: string[]) {
         if (s.role !== 'speaker') {
             const ps = s.role === 'admin' ? await all('SELECT * FROM players WHERE event=? ORDER BY rowid', selected) : await all('SELECT * FROM players WHERE event=? AND team=? AND attendance=? ORDER BY rowid', selected, s.team, 'present');
             const evals = s.role === 'admin' ? await all('SELECT e.* FROM evaluations e JOIN players p ON p.id=e.player WHERE p.event=?', selected) : await all('SELECT e.* FROM evaluations e JOIN players p ON p.id=e.player WHERE p.event=? AND p.team=? AND p.attendance=?', selected, s.team, 'present');
+            const forms = await all('SELECT f.player,f.status,f.version,f.updated,f.submitted_at FROM exit_forms f JOIN players p ON p.id=f.player WHERE p.event=?', selected);
             players = ps.map(p => { const data = JSON.parse(p.data); if (s.role !== 'admin') {
                 delete data.phone;
                 delete data.city;
-            } const ev = evals.find(e => e.player === p.id); return { ...data, id: p.id, event: p.event, team: p.team, attendance: p.attendance, version: p.version, goals: p.goals, evaluation: ev ? { ...JSON.parse(ev.data), version: ev.version, updated: ev.updated } : undefined }; });
+            } const ev = evals.find(e => e.player === p.id), form = forms.find(f => f.player === p.id); return { exitForm: form ? { status: form.status, version: form.version, updated: form.updated, submittedAt: form.submitted_at } : undefined, ...data, id: p.id, event: p.event, team: p.team, attendance: p.attendance, version: p.version, goals: p.goals, evaluation: ev ? { ...JSON.parse(ev.data), version: ev.version, updated: ev.updated } : undefined }; });
         }
         const news = s.role === 'coach' ? await all('SELECT * FROM news WHERE event=? AND team=? ORDER BY created DESC LIMIT 300', selected, s.team) : await all('SELECT * FROM news WHERE event=? ORDER BY created DESC LIMIT 300', selected);
         return json({ role: s.role, team: s.team, event, events, players, news });
+    }
+    if (action === 'exit-form' && ['GET', 'POST'].includes(req.method)) {
+        if (!['admin', 'coach'].includes(s.role)) fail('Este acceso no puede consultar formularios.', 403);
+        const pid = req.method === 'GET' ? url.searchParams.get('player') : body.player;
+        const p = await one('SELECT * FROM players WHERE id=?', pid || '');
+        if (!p) fail('Jugador no encontrado.', 404);
+        const event = await eventAccess(s, p.event);
+        if (s.role === 'coach' && (p.team !== s.team || p.attendance !== 'present')) fail('El jugador no está presente en tu equipo.', 403);
+        if (req.method === 'GET') {
+            const form = await one('SELECT * FROM exit_forms WHERE player=?', p.id);
+            return json({ form: form ? { data: JSON.parse(form.data), status: form.status, version: form.version, updated: form.updated, submittedAt: form.submitted_at } : null });
+        }
+        if (event.status === 'closed') fail('El evento está cerrado. Antonio puede reabrirlo para guardar formularios.', 409);
+        if (p.attendance !== 'present') fail('Marca al jugador como «Asiste» antes de rellenar su formulario.', 409);
+        if (!Number.isInteger(body.version) || body.version < 0 || typeof body.submit !== 'boolean') fail('Revisa la versión del formulario y vuelve a abrirlo.');
+        let data;
+        try { data = normalizeExitAnswers(body.data, body.submit); } catch (error: any) { fail(error.message); }
+        const existing = await one('SELECT version FROM exit_forms WHERE player=?', p.id);
+        if ((existing?.version || 0) !== body.version) fail('Otro dispositivo ha actualizado este formulario. Cierra y vuelve a abrirlo para revisar los cambios.', 409);
+        const now = Date.now(), status = body.submit ? 'submitted' : 'draft';
+        // Repeat role, attendance and event checks inside the write to guard simultaneous team changes.
+        const scope = "EXISTS (SELECT 1 FROM players p JOIN events e ON e.id=p.event WHERE p.id=? AND e.status<>'closed' AND p.attendance='present' AND (?='admin' OR (p.event=? AND p.team=?)))";
+        const result = await run(`INSERT INTO exit_forms (player,data,status,version,updated,submitted_at) SELECT ?,?,?,1,?,? WHERE ${scope} ON CONFLICT(player) DO UPDATE SET data=excluded.data,status=excluded.status,version=exit_forms.version+1,updated=excluded.updated,submitted_at=excluded.submitted_at WHERE exit_forms.version=?`, p.id, JSON.stringify(data), status, now, body.submit ? now : null, p.id, s.role, s.event, s.team, body.version);
+        if (!result.meta.changes) fail('El formulario o el equipo ha cambiado. Cierra y vuelve a abrirlo antes de guardar.', 409);
+        return json({ form: { data, status, version: body.version + 1, updated: now, submittedAt: body.submit ? now : null } });
+    }
+    if (action === 'exit-forms' && req.method === 'GET') {
+        onlyAdmin(s);
+        const event = url.searchParams.get('event') || '';
+        await eventAccess(s, event);
+        const forms = await all('SELECT f.* FROM exit_forms f JOIN players p ON p.id=f.player WHERE p.event=?', event);
+        return json({ forms: forms.map(f => ({ player: f.player, data: JSON.parse(f.data), status: f.status, version: f.version, updated: f.updated, submittedAt: f.submitted_at })) });
     }
     if (action === 'events' && req.method === 'POST') {
         onlyAdmin(s);

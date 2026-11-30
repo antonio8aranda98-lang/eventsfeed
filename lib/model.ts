@@ -1,3 +1,4 @@
+import type { ExitFormSummary } from './exit-form';
 export const categories = ['Segunda juvenil', 'Primera juvenil', 'Preferente juvenil', 'Autonómica juvenil', 'Nacional juvenil', 'División de Honor juvenil', 'Segunda sénior', 'Primera sénior', 'Preferente sénior', 'Autonómica sénior', '3RFEF'];
 export const MIN_TEAMS = 2;
 export const MAX_TEAMS = 10;
@@ -49,6 +50,7 @@ export type Player = {
     currentLeague?: string;
     number?: string;
     evaluation?: Evaluation;
+    exitForm?: ExitFormSummary;
 };
 export type Evaluation = {
     scores: (number | null)[];

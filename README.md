@@ -92,3 +92,13 @@ Si llega un jugador después del cierre del check-in, Antonio puede cambiarlo de
 Los nuevos accesos de entrenadores y speaker usan **4 cifras**, entre 1000 y 9999. En la pantalla de entrada, **PIN del equipo** abre el teclado numérico. **Antonio / otro código** permite usar el código de administrador o un código anterior sin limitarlo a cuatro cifras. Las sesiones siguen durando 12 horas; el PIN continúa siendo válido para volver a entrar hasta que Antonio lo renueve o elimine ese equipo.
 
 Los códigos ya generados continúan funcionando. Para cambiarlos, Antonio entra en **Accesos de las tablets**, elige **Generar PIN** (o **Renovar PIN** mientras lo tiene visible) y comparte el nuevo PIN. La renovación cierra las sesiones del equipo correspondiente. Los PIN se generan con aleatoriedad criptográfica y la base comprueba que estén libres entre todos los accesos existentes; una colisión no borra el código ni las sesiones anteriores.
+
+## Formularios de salida por evento
+
+En **Equipos → Formularios de salida**, el entrenador ve a los asistentes de su equipo con estado **Pendiente**, **Borrador** o **Completado**. Abre el formulario de cada jugador y le entrega la tablet. El formulario está separado de la valoración deportiva y se puede guardar como borrador para continuar más tarde. Solo un envío con todos los apartados respondidos se marca como completado.
+
+Incluye equipo y liga actuales, peso (kg), altura (cm), inglés estimado (Sin nivel/B1/B2/C1), carrera deseada, seis notas medias (3.º/4.º ESO, 1.º/2.º Bachillerato y 1.º/2.º FP), disponibilidad de vídeo y presupuesto máximo anual en euros. Cada nota admite **No cursado** o **No lo recuerdo**; las notas numéricas van de 0 a 10. Si no hay equipo, liga o carrera decidida, se puede indicar expresamente en el campo.
+
+Antonio puede revisar todos los asistentes en la vista general y exportar las respuestas de los presentes del evento a CSV. Las respuestas se guardan en `exit_forms`, vinculadas al registro del jugador en ese evento, y acompañan al jugador si cambia de equipo. El speaker no tiene acceso; cada entrenador solo puede consultar y guardar formularios de los jugadores presentes de su equipo. Al cerrar el evento se permite la consulta, pero hace falta reabrirlo para guardar cambios. Las sesiones de tablet mantienen sus PIN actuales.
+
+La lista se actualiza con la sincronización habitual de la app. Una edición simultánea o un cambio de equipo durante el guardado devuelve un conflicto y conserva la versión guardada. Los borradores requieren conexión y pulsar **Guardar borrador**; no se guardan automáticamente. El modo ejemplo permite probar el flujo con respuestas ficticias en memoria.

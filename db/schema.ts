@@ -6,3 +6,5 @@ export const news = sqliteTable('news', { id: text().primaryKey(), event: text()
 export const access = sqliteTable('access', { id: text().primaryKey(), event: text().notNull(), role: text().notNull(), team: integer().notNull(), hash: text().notNull() });
 export const sessions = sqliteTable('sessions', { hash: text().primaryKey(), role: text().notNull(), event: text().notNull(), team: integer().notNull(), expires: integer().notNull() });
 export const loginAttempts = sqliteTable('login_attempts', { key: text().primaryKey(), count: integer().notNull(), reset: integer().notNull() });
+
+export const exitForms = sqliteTable('exit_forms', { player: text().primaryKey(), data: text().notNull(), status: text().notNull(), version: integer().notNull().default(1), updated: integer().notNull(), submittedAt: integer('submitted_at') });
