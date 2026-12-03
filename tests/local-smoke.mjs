@@ -14,7 +14,10 @@ let state=(await request('state?event='+event,undefined,admin)).data;
 for(let i=0;i<100;i++)await request('player',{id:state.players[i].id,version:0,attendance:'present'},admin);
 state=(await request('state?event='+event,undefined,admin)).data;
 const plan=(await request('organize',{event,teamCount:5,revision:state.event.rosterRevision,closeCheckin:true},admin)).data;assert(plan.teams.every(t=>t.count===20&&t.coverage===11));assert.equal(plan.closedPending,20);
-state=(await request('state?event='+event,undefined,admin)).data;assert.equal(state.players.filter(p=>p.attendance==='pending').length,0);assert.equal(state.players.filter(p=>p.attendance==='absent').length,20);
+state=(await request('state?event='+event,undefined,admin)).data;
+for(let team=1;team<=5;team++){const members=state.players.filter(p=>p.attendance==='present'&&p.team===team);assert.equal(new Set(members.map(p=>p.number)).size,members.length);assert.deepEqual(members.filter(p=>p.position==='POR').map(p=>Number(p.number)).sort((a,b)=>a-b),[1,13]);assert(members.filter(p=>p.position!=='POR').every(p=>!['1','13'].includes(p.number)));}
+assert(plan.assignments.every(a=>state.players.find(p=>p.id===a.id).number===a.number));
+assert.equal(state.players.filter(p=>p.attendance==='pending').length,0);assert.equal(state.players.filter(p=>p.attendance==='absent').length,20);
 const coaches=[];const accessPins=new Set();
 for(let team=1;team<=5;team++){const access=(await request('access',{event,team},admin)).data.code;assert(/^[1-9][0-9]{3}$/.test(access));assert(!accessPins.has(access));accessPins.add(access);const cookie=(await request('login',{code:access})).cookie;coaches.push(cookie);const own=(await request('state',undefined,cookie)).data;assert.equal(own.players.length,20);assert(own.players.every(p=>p.team===team&&!p.phone));await request('evaluation',{id:own.players[0].id,version:0,scores:[8,7,9,8],comment:'Validación local del guardado',category:'Preferente juvenil'},cookie);}
 state=(await request('state?event='+event,undefined,admin)).data;assert.equal(state.players.filter(p=>p.evaluation).length,5);

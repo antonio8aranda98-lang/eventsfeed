@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { categories, demoState, MIN_TEAMS, MAX_TEAMS, parseTeamSettings, mergeTeamSettings } from './model';
-import { allocatePlayers } from './allocation';
+import { allocatePlayers, jerseyNumbers } from './allocation';
 import { normalizeExitAnswers } from './exit-form';
 const encoder = new TextEncoder();
 export async function hash(s: string) { return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(s)))).map(x => x.toString(16).padStart(2, '0')).join(''); }
@@ -194,12 +194,13 @@ async function route(req: Request, path: string[]) {
         try {
             plan = allocatePlayers(roster.map(player => ({ ...JSON.parse(player.data), id: player.id, attendance: player.attendance })), teamCount, event.id);
         } catch (error: any) { fail(error.message); }
-        const assigned = new Map(plan.assignments.map(player => [player.id, player.team]));
+        const assigned = new Map(plan.assignments.map(player => [player.id, player]));
         const guard = 'EXISTS (SELECT 1 FROM events WHERE id=? AND roster_revision=? AND status<>?)';
         const statements = roster.map(player => {
-            const team = assigned.get(player.id) || 0;
+            const assignment = assigned.get(player.id), team = assignment?.team || 0;
+            const data = JSON.stringify({ ...JSON.parse(player.data), number: assignment?.number || '' });
             const attendance = closeCheckin && player.attendance === 'pending' ? 'absent' : player.attendance;
-            return db().prepare(`UPDATE players SET team=?,attendance=?,version=version+1 WHERE id=? AND event=? AND (team<>? OR attendance<>?) AND ${guard}`).bind(team, attendance, player.id, event.id, team, attendance, event.id, event.roster_revision, 'closed');
+            return db().prepare(`UPDATE players SET team=?,attendance=?,data=?,version=version+1 WHERE id=? AND event=? AND (team<>? OR attendance<>? OR data<>?) AND ${guard}`).bind(team, attendance, data, player.id, event.id, team, attendance, data, event.id, event.roster_revision, 'closed');
         });
         statements.push(db().prepare(`DELETE FROM access WHERE event=? AND role='coach' AND team>? AND ${guard}`).bind(event.id, teamCount, event.id, event.roster_revision, 'closed'));
         statements.push(db().prepare(`DELETE FROM sessions WHERE event=? AND role='coach' AND team>? AND ${guard}`).bind(event.id, teamCount, event.id, event.roster_revision, 'closed'));
@@ -298,8 +299,17 @@ async function route(req: Request, path: string[]) {
         const attendance = s.role === 'admin' && body.attendance !== undefined ? body.attendance : p.attendance;
         if (!Number.isInteger(team) || team < 0 || team > event.team_count || !['present', 'absent', 'pending'].includes(attendance))
             fail('Equipo o asistencia no válido.');
+        if (attendance === 'present' && team > 0) {
+            const allowed = jerseyNumbers(data.position || '');
+            const others = await all("SELECT data FROM players WHERE event=? AND team=? AND attendance='present' AND id<>?", p.event, team, p.id);
+            const occupied = new Set(others.map(other => String(JSON.parse(other.data).number || '')));
+            const requested = body.number !== undefined && String(data.number || '') !== String(old.number || '');
+            if (requested && data.number && (!allowed.includes(data.number) || occupied.has(data.number))) fail('Ese dorsal no está disponible. Los porteros usan 1 o 13 y los jugadores de campo 2–12 o 14–22, sin repetir dentro del equipo.', 409);
+            if (!allowed.includes(data.number) || occupied.has(data.number)) data.number = allowed.find(number => !occupied.has(number));
+            if (!data.number) fail('No quedan dorsales libres para ese puesto en este equipo. Elige otro equipo o aumenta el número de equipos.', 409);
+        } else data.number = '';
         const results = await db().batch([
-            db().prepare("UPDATE players SET data=?,team=?,attendance=?,version=version+1 WHERE id=? AND version=? AND EXISTS (SELECT 1 FROM events WHERE id=? AND team_count>=? AND status<>'closed')").bind(JSON.stringify(data), team, attendance, p.id, body.version, p.event, team),
+            db().prepare("UPDATE players SET data=?,team=?,attendance=?,version=version+1 WHERE id=? AND version=? AND EXISTS (SELECT 1 FROM events WHERE id=? AND team_count>=? AND status<>'closed' AND roster_revision=?) AND (?<>'present' OR ?=0 OR NOT EXISTS (SELECT 1 FROM players other WHERE other.event=? AND other.team=? AND other.attendance='present' AND other.id<>? AND CAST(json_extract(other.data,'$.number') AS TEXT)=?))").bind(JSON.stringify(data), team, attendance, p.id, body.version, p.event, team, event.roster_revision, attendance, team, p.event, team, p.id, data.number),
             db().prepare('UPDATE events SET roster_revision=roster_revision+1 WHERE id=?').bind(p.event),
         ]);
         const result = results[0];

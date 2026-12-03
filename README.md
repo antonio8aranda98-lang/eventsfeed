@@ -1,6 +1,6 @@
 # Eventsfeed
 
-Centro de operaciones para eventos de fútbol de hasta 300 jugadores presentes. La web tiene acceso público por URL; los datos reales requieren un código de administrador, equipo o speaker.
+Centro de operaciones para eventos de fútbol con hasta 10 equipos y 22 camisetas por equipo (2 de portero y 20 de campo). La web tiene acceso público por URL; los datos reales requieren un código de administrador, equipo o speaker.
 
 ## Flujo del evento
 
@@ -102,3 +102,11 @@ Incluye equipo y liga actuales, peso (kg), altura (cm), inglés estimado (Sin ni
 Antonio puede revisar todos los asistentes en la vista general y exportar las respuestas de los presentes del evento a CSV. Las respuestas se guardan en `exit_forms`, vinculadas al registro del jugador en ese evento, y acompañan al jugador si cambia de equipo. El speaker no tiene acceso; cada entrenador solo puede consultar y guardar formularios de los jugadores presentes de su equipo. Al cerrar el evento se permite la consulta, pero hace falta reabrirlo para guardar cambios. Las sesiones de tablet mantienen sus PIN actuales.
 
 La lista se actualiza con la sincronización habitual de la app. Una edición simultánea o un cambio de equipo durante el guardado devuelve un conflicto y conserva la versión guardada. Los borradores requieren conexión y pulsar **Guardar borrador**; no se guardan automáticamente. El modo ejemplo permite probar el flujo con respuestas ficticias en memoria.
+
+## Dorsales y entrega de camisetas
+
+Al cerrar el check-in y organizar automáticamente, cada equipo recibe dorsales únicos: **1 y 13 para porteros**, y **2–12 y 14–22 para jugadores de campo**. La lista se reinicia en cada equipo. Dentro de cada grupo se asignan por nombre, con desempate por identificador. Los porteros se identifican con los alias de posición de la app; una posición polivalente que incluya POR sigue usando dorsal de portero. Los puestos sin reconocer reciben números de campo.
+
+El reparto respeta simultáneamente tamaños equilibrados, un máximo de dos porteros y un máximo de veinte jugadores de campo por equipo. Si no caben con esos dorsales, el reparto se rechaza antes de cerrar pendientes o modificar datos, indicando cuántos equipos hacen falta. Reorganizar vuelve a asignar equipos y dorsales; conserva valoraciones, formularios y datos de inscripción. Los no asistentes quedan sin dorsal.
+
+En **Equipos → Entrega de camisetas** se muestra la lista ordenada por dorsal. Las fichas, el campo, las tablets y el CSV de resultados usan ese mismo número. Al mover manualmente un jugador o registrar una llegada tardía, se conserva su número si sigue válido y libre; en caso contrario se asigna otro del mismo tipo. Si no queda ninguno, se rechaza el movimiento y se pide otro equipo. La edición manual del dorsal también rechaza números reservados o duplicados; la comprobación se repite al guardar para evitar colisiones entre tablets.
