@@ -8,11 +8,13 @@ function prepare(sql){let args=[];return {bind(...values){args=values;return thi
 globalThis.__EF_ENV={ADMIN_PASSWORD:'test-admin-password-not-for-production',DB:{prepare,async batch(statements){if(globalThis.__EF_BEFORE_BATCH){const hook=globalThis.__EF_BEFORE_BATCH;delete globalThis.__EF_BEFORE_BATCH;hook();}sqlite.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}}};
 const compile=(code)=>'data:text/javascript;base64,'+Buffer.from(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText).toString('base64');
 const exitFormURL=compile(readFileSync('lib/exit-form.ts','utf8'));
+const dossierURL=compile(readFileSync('lib/dossier.ts','utf8').replace("from './exit-form'",`from '${exitFormURL}'`));
+const dossierModel=await import(dossierURL);
 const modelURL=compile(readFileSync('lib/model.ts','utf8'));const model=await import(modelURL);
 const eventExportURL=compile(readFileSync('lib/event-export.ts','utf8').replace("from './model'",`from '${modelURL}'`).replace("from './exit-form'",`from '${exitFormURL}'`));
 const formationURL=compile(readFileSync('lib/formation.ts','utf8'));
 const allocationURL=compile(readFileSync('lib/allocation.ts','utf8').replace("from './formation'",`from '${formationURL}'`).replace("from './model'",`from '${modelURL}'`));
-const server=readFileSync('lib/server.ts','utf8').replace("import { env } from 'cloudflare:workers';",'const env=globalThis.__EF_ENV;').replace("from './model'",`from '${modelURL}'`).replace("from './allocation'",`from '${allocationURL}'`).replace("from './exit-form'",`from '${exitFormURL}'`).replace("from './event-export'",`from '${eventExportURL}'`);
+const server=readFileSync('lib/server.ts','utf8').replace("import { env } from 'cloudflare:workers';",'const env=globalThis.__EF_ENV;').replace("from './model'",`from '${modelURL}'`).replace("from './allocation'",`from '${allocationURL}'`).replace("from './exit-form'",`from '${exitFormURL}'`).replace("from './event-export'",`from '${eventExportURL}'`).replace("from './dossier'",`from '${dossierURL}'`);
 const {handle,hash}=await import(compile(server));
 let checks=0;const check=(condition,message)=>{assert.ok(condition,message);checks++;};
 async function call(path,body,cookie){const headers={origin:'https://events.test','Content-Type':'application/json','cf-connecting-ip':'test-'+(cookie||body?.code||'public')};if(cookie)headers.cookie=cookie;const res=await handle(new Request('https://events.test/api/'+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined}),path.split('?')[0].split('/'));const text=await res.text();let data=res.headers.get('content-type')?.includes('application/json')?JSON.parse(text):text;return {status:res.status,data,headers:res.headers,cookie:res.headers.get('set-cookie')?.split(';')[0]};}
@@ -341,6 +343,51 @@ check(JSON.stringify(sqlite.prepare('SELECT p.id,p.data,p.team,p.attendance,f.da
 check((await call('event-restore',{event:exportEvent},admin)).status===200,'Event can be restored');
 check((await call('state?event='+exportEvent,undefined,admin)).data.players.length===3,'Restored event returns with registrations');
 check((await call('login',{code:exportPIN})).status===200&&(await call('state',undefined,exportCoach)).status===401,'Original PIN works after restore while revoked old session stays closed');
+// Dossiers combine both private sources, retain reviewed snapshots, and remain editable after an event.
+const dossierEvent=(await call('events',{name:'Fictional dossier event',date:'2026-12-06'},admin)).data.id;
+await call('import',{event:dossierEvent,players:[{name:'Álex Ficticio',position:'MC',birthyear:'2008',phone:'NEVER_IN_DOSSIER'}]},admin);
+const dossierPlayer=(await call('state?event='+dossierEvent,undefined,admin)).data.players[0];
+let dossierPayload=(await call('dossier?player='+dossierPlayer.id,undefined,admin)).data;
+let dossierData=dossierModel.initialDossier(dossierPayload.source);
+check(dossierData.departureYear===''&&dossierData.scholarshipMin===null&&dossierData.annualCostMin===null,'No invented departure, scholarship, or costs');
+for(const who of [coach1,speaker]) {
+  check((await call('dossier?player='+dossierPlayer.id,undefined,who)).status===403,'Only admin reads dossiers');
+  check((await call('dossier',{player:dossierPlayer.id,version:0,status:'draft',data:dossierData,source:dossierPayload.source},who)).status===403,'Only admin writes dossiers');
+}
+check(!JSON.stringify(dossierPayload).includes('NEVER_IN_DOSSIER'),'Dossier source excludes contact details');
+check((await call('dossier',{player:dossierPlayer.id,version:0,status:'reviewed',data:dossierData,source:dossierPayload.source},admin)).status===400,'Incomplete data cannot be marked reviewed');
+let savedDossier=await call('dossier',{player:dossierPlayer.id,version:0,status:'draft',data:dossierData,source:dossierPayload.source},admin);
+check(savedDossier.status===200&&savedDossier.data.record.version===1,'Incomplete dossier saves as draft');
+check((await call('dossier',{player:dossierPlayer.id,version:0,status:'draft',data:dossierData,source:dossierPayload.source},admin)).status===409,'Concurrent dossier edits protected');
+await call('player',{id:dossierPlayer.id,version:0,attendance:'present',team:1},admin);
+const answersForDossier={...answers,currentStudies:'2.º Bachillerato',expectedGraduationYear:2027};
+check((await call('exit-form',{player:dossierPlayer.id,version:0,data:answersForDossier,submit:true},admin)).status===200,'Current studies and expected completion saved');
+await call('evaluation',{id:dossierPlayer.id,version:0,scores:[7,7,8,7],category:'Preferente juvenil',comment:'Private trainer detail'},admin);
+dossierPayload=(await call('dossier?player='+dossierPlayer.id,undefined,admin)).data;
+check(dossierPayload.stale,'Changed attendance, form and assessment invalidate review snapshot');
+dossierData={...dossierModel.initialDossier(dossierPayload.source),eventFeedback:'En el evento mostraste buen control y lectura del juego. Para seguir progresando, trabaja la continuidad en los esfuerzos y la rapidez al decidir bajo presión.',sportsVerdict:'Buen perfil técnico. Mejorar continuidad.',targetLeagues:'NAIA y NJCAA a explorar',academicVerdict:'Revisar admisión de Business con el expediente.',budgetVerdict:'Orientación sujeta a ofertas concretas.',costIncludes:'Matrícula, alojamiento y manutención. Vuelos y honorarios aparte.',finalVerdict:'Perfil a trabajar para agosto de 2027.',nextSteps:'Preparar vídeo y prueba de inglés.',reviewer:'Antonio',annualCostMin:8000,annualCostMax:12000};
+check(dossierData.departureYear==='2027'&&dossierModel.programme('2027')==='Performance'&&dossierModel.programme('2028')==='Premium','Expected completion proposes year; fixed programme rules apply');
+check((await call('dossier',{player:dossierPlayer.id,version:1,status:'draft',data:{...dossierData,scholarshipMin:80,scholarshipMax:40},source:dossierPayload.source},admin)).status===400,'Reversed scholarship range rejected');
+check((await call('dossier',{player:dossierPlayer.id,version:1,status:'draft',data:{...dossierData,annualCostMin:-1},source:dossierPayload.source},admin)).status===400,'Invalid estimate rejected');
+await call('event',{event:dossierEvent,status:'closed'},admin);
+savedDossier=await call('dossier',{player:dossierPlayer.id,version:1,status:'reviewed',data:dossierData,source:dossierPayload.source},admin);
+check(savedDossier.status===200&&savedDossier.data.record.status==='reviewed','Admin reviews complete dossier on a closed event');
+check((await call('dossier?player='+dossierPlayer.id,undefined,admin)).data.stale===false,'Saved review matches latest source');
+check((await call('state?event='+dossierEvent,undefined,admin)).data.players[0].dossier.status==='reviewed','Admin list exposes dossier status');
+check((await call('dossier',{player:dossierPlayer.id,version:2,status:'reviewed',data:{...dossierData,departureYear:'2028'},source:dossierPayload.source},admin)).status===400,'Premium requires explicit contractual conditions');
+await call('event',{event:dossierEvent,status:'live'},admin);
+await call('evaluation',{id:dossierPlayer.id,version:1,scores:[8,8,8,8],category:'Nacional juvenil',comment:'Updated source'},admin);
+check((await call('dossier?player='+dossierPlayer.id,undefined,admin)).data.stale,'Updated evaluation marks reviewed dossier stale');
+check((await call('dossier',{player:dossierPlayer.id,version:2,status:'reviewed',data:dossierData,source:dossierPayload.source},admin)).status===409,'Stale source cannot be reviewed');
+const dossierPIN=(await call('access',{event:dossierEvent,team:1},admin)).data.code;
+const dossierCoach=(await call('login',{code:dossierPIN})).cookie;
+check(!JSON.stringify((await call('state',undefined,dossierCoach)).data).includes('budgetVerdict')&&!(await call('state',undefined,dossierCoach)).data.players[0].dossier,'Coach polling does not leak dossier conclusions or status');
+await call('event-trash',{event:dossierEvent,confirmName:'Fictional dossier event'},admin);
+check((await call('dossier?player='+dossierPlayer.id,undefined,admin)).status===404,'Trash blocks dossier reads');
+check((await call('dossier',{player:dossierPlayer.id,version:2,status:'draft',data:dossierData,source:dossierPayload.source},admin)).status===404,'Trash blocks dossier writes');
+await call('event-restore',{event:dossierEvent},admin);
+check((await call('dossier?player='+dossierPlayer.id,undefined,admin)).data.record.version===2,'Restore preserves dossier');
+check(dossierModel.programmeTerms('2027').includes('1.996,50')&&dossierModel.programmeTerms('2027').includes('3.993'),'Performance uses confirmed split payments');
 await call('logout',{},admin);check((await call('state',undefined,admin)).status===401,'Logout revokes session');
 const csv='\uFEFFNombre;Año nacimiento;Equipo actual;Posición;Teléfono\r\n"Player; Example";2008;"Club ""A""";DFC;123\r\n';const rows=model.parseCSV(csv);check(rows[1][0]==='Player; Example'&&rows[1][2]==='Club "A"','CSV handles quotes, BOM and delimiter');const map=model.autoMap(rows[0]);check(map.name===0&&map.position===3&&map.phone===4,'Import matches actual source headings');check(model.safeCSV([['=SUM(1,2)']]).includes("'=SUM"),'CSV export neutralizes formulas');check(model.categories.length===11,'All eleven requested categories');
 const formation=await import(compile(readFileSync('lib/formation.ts','utf8')));

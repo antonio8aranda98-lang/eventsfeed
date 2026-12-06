@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers';
 import { categories, demoState, MIN_TEAMS, MAX_TEAMS, parseTeamSettings, mergeTeamSettings } from './model';
 import { allocatePlayers, jerseyNumbers } from './allocation';
 import { normalizeExitAnswers } from './exit-form';
+import { normalizeDossier, dossierIssues, dossierSourceChanged, type DossierSource } from './dossier';
 import { buildEventCSV, eventCSVFilename } from './event-export';
 const encoder = new TextEncoder();
 export async function hash(s: string) { return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(s)))).map(x => x.toString(16).padStart(2, '0')).join(''); }
@@ -115,13 +116,42 @@ async function route(req: Request, path: string[]) {
             const ps = s.role === 'admin' ? await all('SELECT * FROM players WHERE event=? ORDER BY rowid', selected) : await all('SELECT * FROM players WHERE event=? AND team=? AND attendance=? ORDER BY rowid', selected, s.team, 'present');
             const evals = s.role === 'admin' ? await all('SELECT e.* FROM evaluations e JOIN players p ON p.id=e.player WHERE p.event=?', selected) : await all('SELECT e.* FROM evaluations e JOIN players p ON p.id=e.player WHERE p.event=? AND p.team=? AND p.attendance=?', selected, s.team, 'present');
             const forms = await all('SELECT f.player,f.status,f.version,f.updated,f.submitted_at FROM exit_forms f JOIN players p ON p.id=f.player WHERE p.event=?', selected);
+            const dossiers = s.role === 'admin' ? await all('SELECT d.* FROM dossiers d JOIN players p ON p.id=d.player WHERE p.event=?', selected) : [];
             players = ps.map(p => { const data = JSON.parse(p.data); if (s.role !== 'admin') {
                 delete data.phone;
                 delete data.city;
-            } const ev = evals.find(e => e.player === p.id), form = forms.find(f => f.player === p.id); return { exitForm: form ? { status: form.status, version: form.version, updated: form.updated, submittedAt: form.submitted_at } : undefined, ...data, id: p.id, event: p.event, team: p.team, attendance: p.attendance, version: p.version, goals: p.goals, evaluation: ev ? { ...JSON.parse(ev.data), version: ev.version, updated: ev.updated } : undefined }; });
+            } const ev = evals.find(e => e.player === p.id), form = forms.find(f => f.player === p.id); const dossier = dossiers.find(d => d.player === p.id); const snapshot = dossier ? JSON.parse(dossier.source) : null; return { ...(dossier ? { dossier: { status: dossier.status, version: dossier.version, stale: snapshot.player.version !== p.version || (snapshot.form?.version || 0) !== (form?.version || 0) || (snapshot.evaluation?.version || 0) !== (ev?.version || 0) } } : {}), exitForm: form ? { status: form.status, version: form.version, updated: form.updated, submittedAt: form.submitted_at } : undefined, ...data, id: p.id, event: p.event, team: p.team, attendance: p.attendance, version: p.version, goals: p.goals, evaluation: ev ? { ...JSON.parse(ev.data), version: ev.version, updated: ev.updated } : undefined }; });
         }
         const news = s.role === 'coach' ? await all('SELECT * FROM news WHERE event=? AND team=? ORDER BY created DESC LIMIT 300', selected, s.team) : await all('SELECT * FROM news WHERE event=? ORDER BY created DESC LIMIT 300', selected);
         return json({ role: s.role, team: s.team, event, events, players, news });
+    }
+    if (action === 'dossier' && ['GET', 'POST'].includes(req.method)) {
+        onlyAdmin(s);
+        const pid = req.method === 'GET' ? url.searchParams.get('player') : body.player;
+        const row = await one('SELECT p.*,e.name AS event_name,e.date AS event_date,f.data AS form_data,f.status AS form_status,f.version AS form_version,f.updated AS form_updated,f.submitted_at,v.data AS eval_data,v.version AS eval_version,v.updated AS eval_updated,d.data AS dossier_data,d.source AS dossier_source,d.status AS dossier_status,d.version AS dossier_version,d.updated AS dossier_updated FROM players p JOIN events e ON e.id=p.event LEFT JOIN exit_forms f ON f.player=p.id LEFT JOIN evaluations v ON v.player=p.id LEFT JOIN dossiers d ON d.player=p.id WHERE p.id=?', pid || '');
+        if (!row) fail('Jugador no encontrado.', 404);
+        await eventAccess(s, row.event);
+        const pd = JSON.parse(row.data);
+        const source: DossierSource = {
+            player: { id: row.id, name: pd.name, position: pd.position || '', birthyear: pd.birthyear || '', club: pd.club || '', attendance: row.attendance, version: row.version },
+            event: { id: row.event, name: row.event_name, date: row.event_date },
+            evaluation: row.eval_data ? { ...JSON.parse(row.eval_data), version: row.eval_version, updated: row.eval_updated } : null,
+            form: row.form_data ? { data: JSON.parse(row.form_data), status: row.form_status, version: row.form_version, updated: row.form_updated, submittedAt: row.submitted_at } : null,
+        };
+        const record = row.dossier_data ? { data: JSON.parse(row.dossier_data), source: JSON.parse(row.dossier_source), status: row.dossier_status, version: row.dossier_version, updated: row.dossier_updated } : null;
+        if (req.method === 'GET') return json({ source, record, stale: !!record && dossierSourceChanged(record.source, source) });
+        if (!Number.isInteger(body.version) || body.version < 0 || !['draft', 'reviewed'].includes(body.status)) fail('Revisa la versión y el estado del dossier.');
+        if ((row.dossier_version || 0) !== body.version) fail('Otro dispositivo ha actualizado el dossier. Cierra y vuelve a abrirlo.', 409);
+        if (!body.source || dossierSourceChanged(body.source, source)) fail('El formulario o la valoración han cambiado. Cierra y vuelve a abrir el dossier para revisar los datos actuales.', 409);
+        let data;
+        try { data = normalizeDossier(body.data); } catch (error: any) { fail(error.message); }
+        if (body.status === 'reviewed') { const issues = dossierIssues(data!, source); if (issues.length) fail(issues.join(' ')); }
+        const now = Date.now();
+        // Post-event reviews remain available on closed events. Guard source revisions in the same write.
+        const scope = "EXISTS (SELECT 1 FROM players p JOIN events e ON e.id=p.event WHERE p.id=? AND p.version=? AND e.deleted_at IS NULL AND e.name=? AND e.date=? AND COALESCE((SELECT version FROM exit_forms WHERE player=p.id),0)=? AND COALESCE((SELECT version FROM evaluations WHERE player=p.id),0)=?)";
+        const result = await run(`INSERT INTO dossiers (player,data,source,status,version,updated) SELECT ?,?,?,?,1,? WHERE ${scope} ON CONFLICT(player) DO UPDATE SET data=excluded.data,source=excluded.source,status=excluded.status,version=dossiers.version+1,updated=excluded.updated WHERE dossiers.version=?`, row.id, JSON.stringify(data!), JSON.stringify(source), body.status, now, row.id, row.version, row.event_name, row.event_date, row.form_version || 0, row.eval_version || 0, body.version);
+        if (!result.meta.changes) fail('Los datos han cambiado mientras guardabas. Cierra y vuelve a abrir el dossier.', 409);
+        return json({ source, record: { data, source, status: body.status, version: body.version + 1, updated: now }, stale: false });
     }
     if (action === 'exit-form' && ['GET', 'POST'].includes(req.method)) {
         if (!['admin', 'coach'].includes(s.role)) fail('Este acceso no puede consultar formularios.', 403);

@@ -5,6 +5,7 @@ export const gradeCourses = [
 export type GradeKey = typeof gradeCourses[number][0];
 export type GradeAnswer = { kind: '' | 'grade' | 'not_taken' | 'unknown'; value: number | null };
 export type ExitAnswers = {
+  currentStudies?: string; expectedGraduationYear?: number | null;
   club: string; league: string; weightKg: number | null; heightCm: number | null;
   english: '' | 'none' | 'b1' | 'b2' | 'c1'; degree: string;
   grades: Record<GradeKey, GradeAnswer>;
@@ -15,7 +16,7 @@ export type ExitFormRecord = ExitFormSummary & { data: ExitAnswers };
 export const englishLevels = [['none', 'Sin nivel'], ['b1', 'B1'], ['b2', 'B2'], ['c1', 'C1']] as const;
 export const videoOptions = [['ready', 'Ya tengo un vídeo de mejores jugadas'], ['footage', 'Tengo vídeos para prepararlo en un corto plazo'], ['no', 'Todavía no tengo vídeo ni material suficiente']] as const;
 export function emptyExitAnswers(club = '', league = ''): ExitAnswers {
-  return { club, league, weightKg: null, heightCm: null, english: '', degree: '', grades: Object.fromEntries(gradeCourses.map(([key]) => [key, { kind: '', value: null }])) as ExitAnswers['grades'], video: '', budgetAnnualEUR: null };
+  return { currentStudies: '', expectedGraduationYear: null, club, league, weightKg: null, heightCm: null, english: '', degree: '', grades: Object.fromEntries(gradeCourses.map(([key]) => [key, { kind: '', value: null }])) as ExitAnswers['grades'], video: '', budgetAnnualEUR: null };
 }
 export function normalizeExitAnswers(raw: unknown, submit: boolean): ExitAnswers {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('Revisa las respuestas del formulario.');
@@ -48,11 +49,13 @@ export function normalizeExitAnswers(raw: unknown, submit: boolean): ExitAnswers
     }
     grades[key] = { kind: grade.kind, value: grade.kind === 'grade' ? grade.value : null };
   }
-  return { club: text('club', 'tu equipo actual'), league: text('league', 'tu liga actual'), weightKg: number('weightKg', 'el peso en kg', 10, 350), heightCm: number('heightCm', 'la altura en cm', 50, 250), english: choice('english', 'tu nivel de inglés', ['none', 'b1', 'b2', 'c1']), degree: text('degree', 'la carrera universitaria deseada'), grades, video: choice('video', 'la situación de tu vídeo', ['ready', 'footage', 'no']), budgetAnnualEUR: number('budgetAnnualEUR', 'el presupuesto máximo anual en euros', 0, 1000000) };
+  if (source.currentStudies !== undefined && (typeof source.currentStudies !== 'string' || source.currentStudies.length > 300)) throw Error('Revisa tus estudios actuales.');
+  if (source.expectedGraduationYear != null && (!Number.isInteger(source.expectedGraduationYear) || source.expectedGraduationYear < 2026 || source.expectedGraduationYear > 2040)) throw Error('Revisa el año previsto de finalización.');
+  return { currentStudies: source.currentStudies?.trim() || '', expectedGraduationYear: source.expectedGraduationYear ?? null, club: text('club', 'tu equipo actual'), league: text('league', 'tu liga actual'), weightKg: number('weightKg', 'el peso en kg', 10, 350), heightCm: number('heightCm', 'la altura en cm', 50, 250), english: choice('english', 'tu nivel de inglés', ['none', 'b1', 'b2', 'c1']), degree: text('degree', 'la carrera universitaria deseada'), grades, video: choice('video', 'la situación de tu vídeo', ['ready', 'footage', 'no']), budgetAnnualEUR: number('budgetAnnualEUR', 'el presupuesto máximo anual en euros', 0, 1000000) };
 }
 export function exitStatus(form?: ExitFormSummary) { return form?.status === 'submitted' ? 'Completado' : form?.status === 'draft' ? 'Borrador' : 'Pendiente'; }
 export function exitFormCSVRow(player: { name: string; club: string; currentLeague?: string; exitForm?: ExitFormSummary }, team: string, record?: ExitFormRecord | null) {
   const d = record?.data;
-  return [player.name, team, exitStatus(player.exitForm), d?.club ?? '', d?.league ?? '', d?.weightKg ?? '', d?.heightCm ?? '', englishLevels.find(([k]) => k === d?.english)?.[1] ?? '', d?.degree ?? '', ...gradeCourses.map(([k]) => { const g = d?.grades[k]; return g?.kind === 'grade' ? g.value : g?.kind === 'not_taken' ? 'No cursado' : g?.kind === 'unknown' ? 'No lo recuerdo' : ''; }), videoOptions.find(([k]) => k === d?.video)?.[1] ?? '', d?.budgetAnnualEUR ?? '', record?.submittedAt ? new Date(record.submittedAt).toISOString() : ''];
+  return [player.name, team, exitStatus(player.exitForm), d?.club ?? '', d?.league ?? '', d?.weightKg ?? '', d?.heightCm ?? '', englishLevels.find(([k]) => k === d?.english)?.[1] ?? '', d?.degree ?? '', d?.currentStudies ?? '', d?.expectedGraduationYear ?? '', ...gradeCourses.map(([k]) => { const g = d?.grades[k]; return g?.kind === 'grade' ? g.value : g?.kind === 'not_taken' ? 'No cursado' : g?.kind === 'unknown' ? 'No lo recuerdo' : ''; }), videoOptions.find(([k]) => k === d?.video)?.[1] ?? '', d?.budgetAnnualEUR ?? '', record?.submittedAt ? new Date(record.submittedAt).toISOString() : ''];
 }
-export const exitFormCSVHeaders = ['Jugador', 'Equipo del evento', 'Estado del formulario', 'Equipo actual', 'Liga actual', 'Peso (kg)', 'Altura (cm)', 'Inglés estimado', 'Carrera universitaria deseada', ...gradeCourses.map(([, label]) => `Nota ${label}`), 'Vídeo de mejores jugadas', 'Presupuesto máximo anual (EUR)', 'Fecha de envío'];
+export const exitFormCSVHeaders = ['Jugador', 'Equipo del evento', 'Estado del formulario', 'Equipo actual', 'Liga actual', 'Peso (kg)', 'Altura (cm)', 'Inglés estimado', 'Carrera universitaria deseada', 'Estudios actuales', 'Año previsto de finalización', ...gradeCourses.map(([, label]) => `Nota ${label}`), 'Vídeo de mejores jugadas', 'Presupuesto máximo anual (EUR)', 'Fecha de envío'];

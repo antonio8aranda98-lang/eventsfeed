@@ -8,3 +8,5 @@ export const sessions = sqliteTable('sessions', { hash: text().primaryKey(), rol
 export const loginAttempts = sqliteTable('login_attempts', { key: text().primaryKey(), count: integer().notNull(), reset: integer().notNull() });
 
 export const exitForms = sqliteTable('exit_forms', { player: text().primaryKey(), data: text().notNull(), status: text().notNull(), version: integer().notNull().default(1), updated: integer().notNull(), submittedAt: integer('submitted_at') });
+
+export const dossiers = sqliteTable('dossiers', { player: text().primaryKey(), data: text().notNull(), source: text().notNull(), status: text().notNull(), version: integer().notNull().default(1), updated: integer().notNull() });

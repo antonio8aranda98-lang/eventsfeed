@@ -49,6 +49,7 @@ export type Player = {
     currentCategory?: string;
     currentLeague?: string;
     number?: string;
+    dossier?: { status: 'draft' | 'reviewed'; stale: boolean; version: number };
     evaluation?: Evaluation;
     exitForm?: ExitFormSummary;
 };
