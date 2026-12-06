@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers';
 import { categories, demoState, MIN_TEAMS, MAX_TEAMS, parseTeamSettings, mergeTeamSettings } from './model';
 import { allocatePlayers, jerseyNumbers } from './allocation';
 import { normalizeExitAnswers } from './exit-form';
+import { buildEventCSV, eventCSVFilename } from './event-export';
 const encoder = new TextEncoder();
 export async function hash(s: string) { return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(s)))).map(x => x.toString(16).padStart(2, '0')).join(''); }
 function db() { if (!env.DB)
@@ -22,17 +23,17 @@ function cookie(token: string, secure: boolean, max = 43200) { return `ef_sessio
 async function session(req: Request) { const token = req.headers.get('cookie')?.match(/(?:^|;\s*)ef_session=([^;]+)/)?.[1]; if (!token)
     return null;
     const current = await one('SELECT * FROM sessions WHERE hash=? AND expires>?', await hash(token), Date.now());
-    if (current?.role === 'coach') {
-        const event = await one('SELECT team_count FROM events WHERE id=?', current.event);
-        if (!event || current.team < 1 || current.team > event.team_count) return null;
+    if (current && current.role !== 'admin') {
+        const event = await one('SELECT team_count,deleted_at FROM events WHERE id=?', current.event);
+        if (!event || event.deleted_at || (current.role === 'coach' && (current.team < 1 || current.team > event.team_count))) return null;
     }
     return current;
 }
 function onlyAdmin(s: any) { if (s.role !== 'admin')
     fail('Solo Antonio puede realizar esta acción.', 403); }
-async function eventAccess(s: any, event: string) { if (s.role !== 'admin' && s.event !== event)
+async function eventAccess(s: any, event: string, includeDeleted = false) { if (s.role !== 'admin' && s.event !== event)
     fail('Este acceso pertenece a otro evento.', 403); const e = await one('SELECT * FROM events WHERE id=?', event); if (!e)
-    fail('Evento no encontrado.', 404); return e; }
+    fail('Evento no encontrado.', 404); if (e.deleted_at && !(includeDeleted && s.role === 'admin')) fail('El evento está en la papelera.', 404); return e; }
 async function playerAccess(s: any, pid: string) { const p = await one('SELECT * FROM players WHERE id=?', pid); if (!p)
     fail('Jugador no encontrado.', 404); const e = await eventAccess(s, p.event); if (e.status === 'closed')
     fail('El evento está cerrado. Antonio puede reabrirlo.', 409); if (s.role !== 'admin' && (s.role !== 'coach' || s.team !== p.team || p.attendance !== 'present'))
@@ -82,9 +83,9 @@ async function route(req: Request, path: string[]) {
         else
             access = await one('SELECT * FROM access WHERE hash=?', await hash(code));
         if (!access) fail('Código incorrecto o acceso revocado.', 401);
-        if (access.role === 'coach') {
-            const event = await one('SELECT team_count FROM events WHERE id=?', access.event);
-            if (!event || access.team < 1 || access.team > event.team_count) fail('Este equipo ya no está activo en el evento.', 401);
+        if (access.role !== 'admin') {
+            const event = await one('SELECT team_count,deleted_at FROM events WHERE id=?', access.event);
+            if (!event || event.deleted_at || (access.role === 'coach' && (access.team < 1 || access.team > event.team_count))) fail('Este equipo ya no está activo en el evento.', 401);
         }
         const token = id() + id();
         await run('INSERT INTO sessions (hash,role,event,team,expires) VALUES (?,?,?,?,?)', await hash(token), access.role, access.event, access.team, now + 43200000);
@@ -100,8 +101,9 @@ async function route(req: Request, path: string[]) {
     if (!s)
         fail('Inicia sesión para continuar.', 401);
     if (action === 'state' && req.method === 'GET') {
-        const events = (s.role === 'admin' ? await all('SELECT * FROM events ORDER BY created DESC') : await all('SELECT * FROM events WHERE id=?', s.event)).map(e => ({ ...e, teamCount: e.team_count, rosterRevision: e.roster_revision, teamSettings: parseTeamSettings(e.team_settings), teamSettingsVersion: e.team_settings_version }));
-        const selected = url.searchParams.get('event') || events[0]?.id;
+        const events = (s.role === 'admin' ? await all('SELECT * FROM events WHERE deleted_at IS NULL ORDER BY created DESC') : await all('SELECT * FROM events WHERE id=? AND deleted_at IS NULL', s.event)).map(e => ({ ...e, teamCount: e.team_count, rosterRevision: e.roster_revision, teamSettings: parseTeamSettings(e.team_settings), teamSettingsVersion: e.team_settings_version }));
+        const requested = url.searchParams.get('event');
+        const selected = s.role === 'admin' ? events.find(e => e.id === requested)?.id || events[0]?.id : requested || events[0]?.id;
         if (!selected)
             return json({ role: s.role, team: s.team, event: null, events, players: [], news: [] });
         await eventAccess(s, selected);
@@ -141,7 +143,7 @@ async function route(req: Request, path: string[]) {
         if ((existing?.version || 0) !== body.version) fail('Otro dispositivo ha actualizado este formulario. Cierra y vuelve a abrirlo para revisar los cambios.', 409);
         const now = Date.now(), status = body.submit ? 'submitted' : 'draft';
         // Repeat role, attendance and event checks inside the write to guard simultaneous team changes.
-        const scope = "EXISTS (SELECT 1 FROM players p JOIN events e ON e.id=p.event WHERE p.id=? AND e.status<>'closed' AND p.attendance='present' AND (?='admin' OR (p.event=? AND p.team=?)))";
+        const scope = "EXISTS (SELECT 1 FROM players p JOIN events e ON e.id=p.event WHERE p.id=? AND e.status<>'closed' AND e.deleted_at IS NULL AND p.attendance='present' AND (?='admin' OR (p.event=? AND p.team=?)))";
         const result = await run(`INSERT INTO exit_forms (player,data,status,version,updated,submitted_at) SELECT ?,?,?,1,?,? WHERE ${scope} ON CONFLICT(player) DO UPDATE SET data=excluded.data,status=excluded.status,version=exit_forms.version+1,updated=excluded.updated,submitted_at=excluded.submitted_at WHERE exit_forms.version=?`, p.id, JSON.stringify(data), status, now, body.submit ? now : null, p.id, s.role, s.event, s.team, body.version);
         if (!result.meta.changes) fail('El formulario o el equipo ha cambiado. Cierra y vuelve a abrirlo antes de guardar.', 409);
         return json({ form: { data, status, version: body.version + 1, updated: now, submittedAt: body.submit ? now : null } });
@@ -152,6 +154,43 @@ async function route(req: Request, path: string[]) {
         await eventAccess(s, event);
         const forms = await all('SELECT f.* FROM exit_forms f JOIN players p ON p.id=f.player WHERE p.event=?', event);
         return json({ forms: forms.map(f => ({ player: f.player, data: JSON.parse(f.data), status: f.status, version: f.version, updated: f.updated, submittedAt: f.submitted_at })) });
+    }
+    if (action === 'export' && req.method === 'GET') {
+        onlyAdmin(s);
+        const kind = url.searchParams.get('kind');
+        if (kind !== 'forms' && kind !== 'evaluations') fail('Selecciona formularios o valoraciones.');
+        const event = await eventAccess(s, url.searchParams.get('event') || '', true);
+        const rows = await all('SELECT p.*,f.data AS form_data,f.status AS form_status,f.version AS form_version,f.updated AS form_updated,f.submitted_at,e.data AS evaluation_data,e.version AS evaluation_version,e.updated AS evaluation_updated FROM players p LEFT JOIN exit_forms f ON f.player=p.id LEFT JOIN evaluations e ON e.player=p.id WHERE p.event=? ORDER BY p.rowid', event.id);
+        const forms: Record<string, any> = {};
+        const players = rows.map(row => {
+            if (row.form_data) forms[row.id] = { data: JSON.parse(row.form_data), status: row.form_status, version: row.form_version, updated: row.form_updated, submittedAt: row.submitted_at };
+            return { ...JSON.parse(row.data), id: row.id, event: row.event, team: row.team, attendance: row.attendance, version: row.version, goals: row.goals, evaluation: row.evaluation_data ? { ...JSON.parse(row.evaluation_data), version: row.evaluation_version, updated: row.evaluation_updated } : undefined };
+        });
+        const info = { ...event, teamSettings: parseTeamSettings(event.team_settings) };
+        return new Response(buildEventCSV(info, players, forms, kind), { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${eventCSVFilename(event, kind)}"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+    }
+    if (action === 'events/manage' && req.method === 'GET') {
+        onlyAdmin(s);
+        const events = await all("SELECT e.*,(SELECT COUNT(*) FROM players p WHERE p.event=e.id) AS player_count,(SELECT COUNT(*) FROM exit_forms f JOIN players p ON p.id=f.player WHERE p.event=e.id AND f.status='submitted') AS form_count,(SELECT COUNT(*) FROM exit_forms f JOIN players p ON p.id=f.player WHERE p.event=e.id AND f.status='draft') AS draft_count,(SELECT COUNT(*) FROM evaluations v JOIN players p ON p.id=v.player WHERE p.event=e.id) AS evaluation_count FROM events e ORDER BY e.created DESC,e.id");
+        return json({ events: events.map(e => ({ ...e, teamCount: e.team_count, rosterRevision: e.roster_revision, teamSettings: parseTeamSettings(e.team_settings), teamSettingsVersion: e.team_settings_version, deletedAt: e.deleted_at, playerCount: e.player_count, formCount: e.form_count, draftCount: e.draft_count, evaluationCount: e.evaluation_count })) });
+    }
+    if (action === 'event-trash' && req.method === 'POST') {
+        onlyAdmin(s);
+        const event = await eventAccess(s, body.event);
+        if (typeof body.confirmName !== 'string' || body.confirmName !== event.name) fail('Escribe el nombre exacto del evento para confirmar el borrado.');
+        const result = await db().batch([
+            db().prepare('UPDATE events SET deleted_at=?,roster_revision=roster_revision+1 WHERE id=? AND name=? AND deleted_at IS NULL').bind(Date.now(), event.id, body.confirmName),
+            db().prepare('DELETE FROM sessions WHERE event=? AND EXISTS (SELECT 1 FROM events WHERE id=? AND deleted_at IS NOT NULL)').bind(event.id, event.id),
+        ]);
+        if (!result[0].meta.changes) fail('El evento ha cambiado. Actualiza la lista antes de borrarlo.', 409);
+        return json({ ok: true });
+    }
+    if (action === 'event-restore' && req.method === 'POST') {
+        onlyAdmin(s);
+        const event = await eventAccess(s, body.event, true);
+        const result = await run('UPDATE events SET deleted_at=NULL,roster_revision=roster_revision+1 WHERE id=? AND deleted_at IS NOT NULL', event.id);
+        if (!result.meta.changes) fail('Este evento ya está disponible. Actualiza la lista.', 409);
+        return json({ ok: true });
     }
     if (action === 'events' && req.method === 'POST') {
         onlyAdmin(s);
@@ -166,7 +205,7 @@ async function route(req: Request, path: string[]) {
         await eventAccess(s, body.event);
         if (!['setup', 'live', 'closed'].includes(body.status))
             fail('Estado no válido.');
-        await run('UPDATE events SET status=? WHERE id=?', body.status, body.event);
+        await run('UPDATE events SET status=? WHERE id=? AND deleted_at IS NULL', body.status, body.event);
         return json({ ok: true });
     }
     if (action === 'team-settings' && req.method === 'POST') {
@@ -175,7 +214,7 @@ async function route(req: Request, path: string[]) {
         if (!Number.isInteger(body.version) || body.version !== event.team_settings_version) fail('Otro dispositivo ha editado los equipos. Cierra y vuelve a abrir el editor para revisar los cambios.', 409);
         let settings;
         try { settings = mergeTeamSettings(parseTeamSettings(event.team_settings), body.teams, event.team_count); } catch (error: any) { fail(error.message); }
-        const result = await run('UPDATE events SET team_settings=?,team_settings_version=team_settings_version+1 WHERE id=? AND team_settings_version=? AND team_count=?', JSON.stringify(settings), event.id, body.version, event.team_count);
+        const result = await run('UPDATE events SET team_settings=?,team_settings_version=team_settings_version+1 WHERE id=? AND team_settings_version=? AND team_count=? AND deleted_at IS NULL', JSON.stringify(settings), event.id, body.version, event.team_count);
         if (!result.meta.changes) fail('Los equipos han cambiado durante la edición. Cierra y vuelve a abrir el editor.', 409);
         return json({ teamSettings: settings, version: event.team_settings_version + 1 });
     }
@@ -195,7 +234,7 @@ async function route(req: Request, path: string[]) {
             plan = allocatePlayers(roster.map(player => ({ ...JSON.parse(player.data), id: player.id, attendance: player.attendance })), teamCount, event.id);
         } catch (error: any) { fail(error.message); }
         const assigned = new Map(plan.assignments.map(player => [player.id, player]));
-        const guard = 'EXISTS (SELECT 1 FROM events WHERE id=? AND roster_revision=? AND status<>?)';
+        const guard = 'EXISTS (SELECT 1 FROM events WHERE id=? AND roster_revision=? AND status<>? AND deleted_at IS NULL)';
         const statements = roster.map(player => {
             const assignment = assigned.get(player.id), team = assignment?.team || 0;
             const data = JSON.stringify({ ...JSON.parse(player.data), number: assignment?.number || '' });
@@ -206,7 +245,7 @@ async function route(req: Request, path: string[]) {
         statements.push(db().prepare(`DELETE FROM sessions WHERE event=? AND role='coach' AND team>? AND ${guard}`).bind(event.id, teamCount, event.id, event.roster_revision, 'closed'));
         // Last statement advances the revision. A competing stale transaction changes
         // no rows: every statement shares the same precondition and D1 batch is atomic.
-        statements.push(db().prepare("UPDATE events SET team_count=?,roster_revision=roster_revision+1 WHERE id=? AND roster_revision=? AND status<>'closed'").bind(teamCount, event.id, event.roster_revision));
+        statements.push(db().prepare("UPDATE events SET team_count=?,roster_revision=roster_revision+1 WHERE id=? AND roster_revision=? AND status<>'closed' AND deleted_at IS NULL").bind(teamCount, event.id, event.roster_revision));
         const result = await db().batch(statements);
         if (!result[result.length - 1].meta.changes) fail('La lista o el estado del evento ha cambiado durante el reparto. Actualiza y vuelve a intentarlo.', 409);
         return json({ ...plan, revision: event.roster_revision + 1, closedPending: closeCheckin ? pending.length : 0 });
@@ -224,7 +263,7 @@ async function route(req: Request, path: string[]) {
             if (codeHash === administratorHash) continue;
             // D1 batches are atomic. Guard every statement so a collision leaves
             // the previous code and sessions intact, including concurrent requests.
-            const guard = 'NOT EXISTS (SELECT 1 FROM access WHERE hash=?) AND EXISTS (SELECT 1 FROM events WHERE id=? AND team_count>=?)';
+            const guard = 'NOT EXISTS (SELECT 1 FROM access WHERE hash=?) AND EXISTS (SELECT 1 FROM events WHERE id=? AND team_count>=? AND deleted_at IS NULL)';
             const results = await db().batch([
                 db().prepare(`DELETE FROM access WHERE event=? AND role=? AND team=? AND ${guard}`).bind(body.event, role, team, codeHash, body.event, team),
                 db().prepare(`DELETE FROM sessions WHERE event=? AND role=? AND team=? AND ${guard}`).bind(body.event, role, team, codeHash, body.event, team),
@@ -278,7 +317,7 @@ async function route(req: Request, path: string[]) {
             }
             seen.add(key(p));
             const data = Object.fromEntries(['name', 'birthyear', 'club', 'position', 'phone', 'city', 'currentCategory', 'currentLeague', 'number'].map(k => [k, clean(p[k], k === 'name' ? 180 : 120)]));
-            rows.push(db().prepare('INSERT INTO players (id,event,team,attendance,data,version,goals) VALUES (?,?,0,?,?,0,0)').bind(id(), body.event, 'pending', JSON.stringify(data)));
+            rows.push(db().prepare('INSERT INTO players (id,event,team,attendance,data,version,goals) SELECT ?,?,0,?,?,0,0 WHERE EXISTS (SELECT 1 FROM events WHERE id=? AND deleted_at IS NULL)').bind(id(), body.event, 'pending', JSON.stringify(data), body.event));
         }
         for (let i = 0; i < rows.length; i += 75)
             await db().batch([...rows.slice(i, i + 75), db().prepare('UPDATE events SET roster_revision=roster_revision+1 WHERE id=?').bind(body.event)]);
@@ -309,7 +348,7 @@ async function route(req: Request, path: string[]) {
             if (!data.number) fail('No quedan dorsales libres para ese puesto en este equipo. Elige otro equipo o aumenta el número de equipos.', 409);
         } else data.number = '';
         const results = await db().batch([
-            db().prepare("UPDATE players SET data=?,team=?,attendance=?,version=version+1 WHERE id=? AND version=? AND EXISTS (SELECT 1 FROM events WHERE id=? AND team_count>=? AND status<>'closed' AND roster_revision=?) AND (?<>'present' OR ?=0 OR NOT EXISTS (SELECT 1 FROM players other WHERE other.event=? AND other.team=? AND other.attendance='present' AND other.id<>? AND CAST(json_extract(other.data,'$.number') AS TEXT)=?))").bind(JSON.stringify(data), team, attendance, p.id, body.version, p.event, team, event.roster_revision, attendance, team, p.event, team, p.id, data.number),
+            db().prepare("UPDATE players SET data=?,team=?,attendance=?,version=version+1 WHERE id=? AND version=? AND EXISTS (SELECT 1 FROM events WHERE id=? AND team_count>=? AND status<>'closed' AND deleted_at IS NULL AND roster_revision=?) AND (?<>'present' OR ?=0 OR NOT EXISTS (SELECT 1 FROM players other WHERE other.event=? AND other.team=? AND other.attendance='present' AND other.id<>? AND CAST(json_extract(other.data,'$.number') AS TEXT)=?))").bind(JSON.stringify(data), team, attendance, p.id, body.version, p.event, team, event.roster_revision, attendance, team, p.event, team, p.id, data.number),
             db().prepare('UPDATE events SET roster_revision=roster_revision+1 WHERE id=?').bind(p.event),
         ]);
         const result = results[0];
@@ -327,7 +366,7 @@ async function route(req: Request, path: string[]) {
         const data = JSON.stringify({ scores, comment: clean(body.comment, 6000), category: clean(body.category) });
         const version = Number(body.version) || 0;
         const existing = await one('SELECT version FROM evaluations WHERE player=?', p.id);
-        const scope = s.role === 'admin' ? '' : ' AND team=' + Number(s.team) + ' AND attendance=\'present\'';
+        const scope = " AND EXISTS (SELECT 1 FROM events WHERE id=players.event AND deleted_at IS NULL AND status<>'closed')" + (s.role === 'admin' ? '' : ' AND team=' + Number(s.team) + ' AND attendance=\'present\'');
         let result;
         if (!existing) {
             if (version !== 0)
@@ -361,11 +400,11 @@ async function route(req: Request, path: string[]) {
         const duplicate = await one('SELECT id FROM news WHERE id=?', nid);
         if (duplicate)
             return json({ ok: true });
-        const insert = db().prepare('INSERT INTO news (id,event,team,player,text,kind,announced,created) VALUES (?,?,?,?,?,?,0,?)').bind(nid, body.event, team, p?.id || null, text, kind, Date.now());
-        if (kind === 'goal' && p)
-            await db().batch([insert, db().prepare('UPDATE players SET goals=goals+1,version=version+1 WHERE id=?').bind(p.id)]);
-        else
-            await insert.run();
+        const insert = db().prepare("INSERT INTO news (id,event,team,player,text,kind,announced,created) SELECT ?,?,?,?,?,?,0,? WHERE EXISTS (SELECT 1 FROM events WHERE id=? AND deleted_at IS NULL AND status<>'closed')").bind(nid, body.event, team, p?.id || null, text, kind, Date.now(), body.event);
+        const result = kind === 'goal' && p
+            ? (await db().batch([insert, db().prepare('UPDATE players SET goals=goals+1,version=version+1 WHERE id=? AND EXISTS (SELECT 1 FROM events WHERE id=? AND deleted_at IS NULL AND status<>\'closed\') AND EXISTS (SELECT 1 FROM news WHERE id=?)').bind(p.id, body.event, nid)]))[0]
+            : await insert.run();
+        if (!result.meta.changes) fail('El evento ha cambiado o está en la papelera.', 409);
         return json({ ok: true });
     }
     if (action === 'announce' && req.method === 'POST') {
@@ -375,7 +414,7 @@ async function route(req: Request, path: string[]) {
         if (!n)
             fail('Noticia no encontrada.', 404);
         await eventAccess(s, n.event);
-        await run('UPDATE news SET announced=? WHERE id=?', body.announced ? 1 : 0, n.id);
+        await run('UPDATE news SET announced=? WHERE id=? AND EXISTS (SELECT 1 FROM events WHERE id=news.event AND deleted_at IS NULL)', body.announced ? 1 : 0, n.id);
         return json({ ok: true });
     }
     fail('Ruta no encontrada.', 404);

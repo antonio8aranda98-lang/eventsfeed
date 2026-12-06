@@ -1,0 +1,1 @@
+ALTER TABLE `events` ADD `deleted_at` integer;
