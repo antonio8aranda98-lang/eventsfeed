@@ -47,3 +47,12 @@ for (const company of ['hundra','united']) for(const decision of company==='hund
  writeFileSync(`outputs/onepage/final-${company}-${decision}.pdf`,bytes);
 }
 console.log('PASS: final reports for both brands and all five manual decisions, without exit forms.');
+
+for(const budget of [null,0,1000]) {
+ const sourceOverride={...source,event:{...source.event,company:'united'},player:{...source.player,currentStudies:'',desiredDegree:'',englishLevel:'',budgetAnnualEUR:budget},evaluation:null,form:null};
+ const dataOverride=makeFinalReview(sourceOverride,{decision:'viable',finalReason:'Antonio confirma la viabilidad por las circunstancias particulares de este caso.',eventFeedback:'La observación del evento sirve de base para orientar la preparación del jugador.',careerRecommended:null,englishReady:null,analysisCostMin:budget===null?null:15000,analysisCostMax:budget===null?null:18000});
+ const bytes=await buildDossierPDF({source:sourceOverride,data:dataOverride,status:'reviewed',version:1,updated:1},true,assets);
+ assert.equal((await PDFDocument.load(bytes)).getPageCount(),1,'Manual viable report remains downloadable with missing checks or insufficient budget');
+ writeFileSync(`outputs/onepage/manual-viable-${budget===null?'missing':budget}.pdf`,bytes);
+}
+console.log('PASS: manual viable PDFs with missing data, zero budget and insufficient budget.');

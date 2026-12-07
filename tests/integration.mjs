@@ -562,7 +562,7 @@ check((await call('dossier',{player:up.id,source:usource,data:{...ureview,analys
 let ustate=(await call('state?event='+unitedFinal,undefined,finalAdmin)).data;
 up=ustate.players[0];await call('player',{id:up.id,version:up.version,budgetAnnualEUR:0},finalAdmin);
 usource=(await call('dossier?player='+up.id,undefined,finalAdmin)).data.source;
-check((await call('dossier',{player:up.id,source:usource,data:ureview,status:'reviewed',version:2,finalReview:true},finalAdmin)).status===400,'Unknown or zero budget cannot be finalized as viable');
+check((await call('dossier',{player:up.id,source:usource,data:ureview,status:'reviewed',version:2,finalReview:true},finalAdmin)).status===200,'Antonio can finalize as viable with zero or unknown budget');
 const upin=(await call('access',{event:unitedFinal,team:1},finalAdmin)).data.code,ucoach=(await call('login',{code:upin})).cookie;
 const coachData=(await call('state',undefined,ucoach)).data;
 check(!JSON.stringify(coachData).includes('Business Administration')&&!('budgetAnnualEUR' in coachData.players[0])&&!coachData.players[0].exitForm&&coachData.news.length===0,'Coach receives only sporting data and no forms, budgets or news');
@@ -570,8 +570,22 @@ const oldSpeakerPin=(await call('access',{event:unitedFinal,team:0},finalAdmin))
 check((await call('event',{event:unitedFinal,company:'hundra'},finalAdmin)).status===200,'Antonio can correct an existing event company');
 check((await call('state',undefined,oldSpeaker)).status===401&&(await call('login',{code:oldSpeakerPin})).status===401,'Changing company to Hundra disables old speaker sessions and codes');
 check((await call('state?event='+unitedFinal,undefined,finalAdmin)).data.players[0].dossier.stale,'Company changes invalidate previous report sources');
-check((await call('dossier',{player:up.id,source:usource,data:ureview,status:'draft',version:2,finalReview:true},finalAdmin)).status===409,'Company changes cannot race a report save');
+check((await call('dossier',{player:up.id,source:usource,data:ureview,status:'draft',version:3,finalReview:true},finalAdmin)).status===409,'Company changes cannot race a report save');
 check(model.fieldsForCompany('hundra').every(([key])=>!['currentStudies','desiredDegree','englishLevel','budgetAnnualEUR'].includes(key)),'Hundra imports omit United-specific fields');
 
+
+// A manual United verdict is authoritative even when checks or sporting marks are incomplete.
+const manualEvent=(await call('events',{name:'United manual override fixture',company:'united'},finalAdmin)).data.id;
+for(const [i,budget] of [null,0,1000].entries()) {
+ await call('import',{event:manualEvent,players:[{name:'Manual fixture '+i,budgetAnnualEUR:budget}]},finalAdmin);
+ const mp=(await call('state?event='+manualEvent,undefined,finalAdmin)).data.players.find(p=>p.name==='Manual fixture '+i);
+ await call('player',{id:mp.id,version:mp.version,team:1,attendance:'present'},finalAdmin);
+ const source=(await call('dossier?player='+mp.id,undefined,finalAdmin)).data.source;
+ const data={decision:'viable',finalReason:'Antonio considera viable el proyecto por las circunstancias concretas explicadas en esta revisión.',eventFeedback:'La observación del evento permite orientar el trabajo deportivo de este jugador.',careerRecommended:null,englishReady:null,analysisCostMin:i===0?null:15000,analysisCostMax:i===0?null:18000};
+ check((await call('dossier',{player:mp.id,source,data:{...data,finalReason:''},status:'reviewed',version:0,finalReview:true},finalAdmin)).status===400,'Manual override still requires an explanation');
+ const result=await call('dossier',{player:mp.id,source,data,status:'reviewed',version:0,finalReview:true},finalAdmin);
+ check(result.status===200&&result.data.record.data.decision==='viable','Manual verdict accepts missing or insufficient budget and incomplete academic, English and sporting data');
+ check(result.data.record.data.careerRecommended===null&&result.data.record.data.englishReady===null,'Unknown checks are not silently marked confirmed');
+}
 console.log(`PASS: ${checks} integration checks — permissions, persistence, conflicts, imports, speaker, sessions.`);
 sqlite.close();

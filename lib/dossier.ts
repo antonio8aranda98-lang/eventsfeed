@@ -86,20 +86,14 @@ export function dossierSourceChanged(a: DossierSource, b: DossierSource) { retur
 export function finalReviewIssues(d: DossierData, s: DossierSource): string[] {
  const issues: string[] = [], hundra = s.event.company === 'hundra';
  if (s.player.attendance !== 'present') issues.push('El jugador debe estar marcado como asistente.');
- if (!s.evaluation || s.evaluation.scores.length !== 4 || s.evaluation.scores.some(n => typeof n !== 'number' || n < 1 || n > 10) || !s.evaluation.category) issues.push('Falta la valoración deportiva completa.');
+ if (hundra && (!s.evaluation || s.evaluation.scores.length !== 4 || s.evaluation.scores.some(n => typeof n !== 'number' || n < 1 || n > 10) || !s.evaluation.category)) issues.push('Falta la valoración deportiva completa.');
  if (!(hundra ? ['apto','no_apto'] : ['viable','no_viable','duda']).includes(d.decision || '')) issues.push('Selecciona el veredicto final de Antonio.');
  if (!d.finalReason?.trim()) issues.push('Explica el motivo del veredicto.');
  if (!d.eventFeedback.trim()) issues.push('Completa el feedback deportivo.');
  if (!hundra) {
   if (d.decision === 'duda' && !d.pendingChecks?.trim()) issues.push('Indica exactamente qué datos hay que verificar.');
-  if (d.decision !== 'duda') {
-   if (typeof d.careerRecommended !== 'boolean') issues.push('Confirma si la carrera se convalida.');
-   if (typeof d.englishReady !== 'boolean') issues.push('Confirma si el inglés es apto para el Duolingo English Test.');
-   if (d.analysisCostMin == null || d.analysisCostMax == null) issues.push('Completa la horquilla de coste anual.');
-   if (!(s.form?.data.degree || s.player.desiredDegree)) issues.push('Falta la carrera deseada.');
-   if (!(s.form?.data.currentStudies || s.player.currentStudies)) issues.push('Faltan los estudios actuales.');
-   if (d.decision === 'viable' && (s.form?.data.budgetAnnualEUR ?? s.player.budgetAnnualEUR ?? 0) <= 0) issues.push('Confirma un presupuesto antes de marcar viable.');
-  }
+  // United: Antonio's explicit verdict and explanation take precedence over incomplete checks or budget.
+
  }
  return issues;
 }
