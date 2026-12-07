@@ -1,13 +1,14 @@
 import type { Player, EventInfo } from './model';
-import { autoIssues } from './dossier-auto';
+import { autoIssues, autoDossier } from './dossier-auto';
 import { englishLevels, type ExitFormRecord } from './exit-form';
 export type DossierSource = {
-  player: Pick<Player, 'id' | 'name' | 'position' | 'birthyear' | 'club' | 'attendance' | 'version' | 'currentStudies' | 'desiredDegree' | 'englishLevel'>;
-  event: Pick<EventInfo, 'id' | 'name' | 'date'>;
+  player: Pick<Player, 'id' | 'name' | 'position' | 'birthyear' | 'club' | 'attendance' | 'version' | 'currentStudies' | 'desiredDegree' | 'englishLevel' | 'budgetAnnualEUR' | 'currentCategory' | 'currentLeague'>;
+  event: Pick<EventInfo, 'id' | 'name' | 'date' | 'company'>;
   evaluation: Player['evaluation'] | null;
   form: ExitFormRecord | null;
 };
 export type DossierData = {
+  finalReviewVersion?: 1; reportCompany?: 'united' | 'hundra'; decision?: import('./model').FinalDecision; finalReason?: string; pendingChecks?: string; englishReady?: boolean | null;
   formatVersion?: 2; academicDecisionVersion?: 2; careerRecommended?: boolean | null;
   assessmentVersion?: 1; analysisCostMin?: number | null; analysisCostMax?: number | null; meetingPriority?: boolean; manualDoubt?: boolean;
   departureYear: '' | '2027' | '2028'; currentStudies: string;
@@ -62,6 +63,7 @@ export function normalizeDossier(raw: unknown): DossierData {
   return result;
 }
 export function dossierIssues(d: DossierData, s: DossierSource): string[] {
+  if (d.finalReviewVersion === 1) return finalReviewIssues(d, s);
   if (d.formatVersion === 2) return autoIssues(d, s);
   const issues: string[] = [];
   if (s.player.attendance !== 'present') issues.push('El jugador debe estar marcado como asistente.');
@@ -80,3 +82,55 @@ export function budgetComparison(d: DossierData, budget: number | null | undefin
   return 'El presupuesto declarado cubre el rango anual estimado. Confirma los conceptos incluidos y los gastos adicionales.';
 }
 export function dossierSourceChanged(a: DossierSource, b: DossierSource) { return JSON.stringify(a) !== JSON.stringify(b); }
+
+export function finalReviewIssues(d: DossierData, s: DossierSource): string[] {
+ const issues: string[] = [], hundra = s.event.company === 'hundra';
+ if (s.player.attendance !== 'present') issues.push('El jugador debe estar marcado como asistente.');
+ if (!s.evaluation || s.evaluation.scores.length !== 4 || s.evaluation.scores.some(n => typeof n !== 'number' || n < 1 || n > 10) || !s.evaluation.category) issues.push('Falta la valoración deportiva completa.');
+ if (!(hundra ? ['apto','no_apto'] : ['viable','no_viable','duda']).includes(d.decision || '')) issues.push('Selecciona el veredicto final de Antonio.');
+ if (!d.finalReason?.trim()) issues.push('Explica el motivo del veredicto.');
+ if (!d.eventFeedback.trim()) issues.push('Completa el feedback deportivo.');
+ if (!hundra) {
+  if (d.decision === 'duda' && !d.pendingChecks?.trim()) issues.push('Indica exactamente qué datos hay que verificar.');
+  if (d.decision !== 'duda') {
+   if (typeof d.careerRecommended !== 'boolean') issues.push('Confirma si la carrera se convalida.');
+   if (typeof d.englishReady !== 'boolean') issues.push('Confirma si el inglés es apto para el Duolingo English Test.');
+   if (d.analysisCostMin == null || d.analysisCostMax == null) issues.push('Completa la horquilla de coste anual.');
+   if (!(s.form?.data.degree || s.player.desiredDegree)) issues.push('Falta la carrera deseada.');
+   if (!(s.form?.data.currentStudies || s.player.currentStudies)) issues.push('Faltan los estudios actuales.');
+   if (d.decision === 'viable' && (s.form?.data.budgetAnnualEUR ?? s.player.budgetAnnualEUR ?? 0) <= 0) issues.push('Confirma un presupuesto antes de marcar viable.');
+  }
+ }
+ return issues;
+}
+
+export const decisionLabels: Record<string,string> = { apto: 'Apto', no_apto: 'No apto', viable: 'Viable', no_viable: 'No viable', duda: 'En duda' };
+export function makeFinalReview(s: DossierSource, raw: unknown): DossierData {
+ if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('Revisa el informe final.');
+ const d = raw as DossierData, hundra = s.event.company === 'hundra';
+ const allowed = hundra ? ['', 'apto', 'no_apto'] : ['', 'viable', 'no_viable', 'duda'];
+ if (!allowed.includes(d.decision || '')) throw Error('El veredicto no corresponde a esta empresa.');
+ for (const key of ['careerRecommended','englishReady'] as const) if (d[key] != null && typeof d[key] !== 'boolean') throw Error('Revisa las comprobaciones de Antonio.');
+ for (const key of ['analysisCostMin','analysisCostMax'] as const) if (d[key] != null && (typeof d[key] !== 'number' || !Number.isFinite(d[key]) || d[key]! < 0 || d[key]! > 1000000)) throw Error('Indica importes válidos en euros.');
+ if (d.analysisCostMin != null && d.analysisCostMax != null && d.analysisCostMax < d.analysisCostMin) throw Error('El coste máximo no puede ser inferior al mínimo.');
+ for (const key of ['finalReason','pendingChecks','eventFeedback'] as const) if (d[key] != null && (typeof d[key] !== 'string' || d[key]!.length > 1200)) throw Error('Usa un máximo de 1.200 caracteres por texto.');
+ const base = autoDossier(s, {careerRecommended:d.careerRecommended ?? null,annualCostMin:d.analysisCostMin ?? null,annualCostMax:d.analysisCostMax ?? null,analysisCostMin:d.analysisCostMin ?? null,analysisCostMax:d.analysisCostMax ?? null});
+ return {...base, finalReviewVersion:1, reportCompany: hundra ? 'hundra':'united', decision:d.decision || '', finalReason:d.finalReason?.trim() || '', pendingChecks:d.pendingChecks?.trim() || '', englishReady:d.englishReady ?? null, eventFeedback:d.eventFeedback?.trim() || base.eventFeedback, finalVerdict:d.finalReason?.trim() || '', meetingPriority:d.meetingPriority === true};
+}
+
+export function draftFinalReason(s: DossierSource, d: DossierData): {reason:string;pending:string} {
+ const hundra=s.event.company==='hundra', pending:string[]=[];
+ if (hundra) return {reason:`Tras la observación del evento, la revisión de Antonio concluye que tu perfil ${d.decision==='apto'?'es apto':'no es apto'} para el objetivo deportivo valorado. ${d.eventFeedback}`.slice(0,1200),pending:''};
+ const degree=s.form?.data.degree||s.player.desiredDegree||'',studies=s.form?.data.currentStudies||s.player.currentStudies||'',budget=s.form?.data.budgetAnnualEUR??s.player.budgetAnnualEUR;
+ if(!degree)pending.push('Confirmar la carrera universitaria deseada');
+ if(!studies)pending.push('Confirmar los estudios actuales y la fecha de salida');
+ if(d.careerRecommended==null)pending.push('Verificar si la carrera se convalida');
+ if(d.englishReady==null)pending.push('Verificar la aptitud de inglés para el Duolingo English Test');
+ if(budget==null||budget<=0)pending.push('Confirmar el presupuesto máximo anual disponible');
+ if(d.analysisCostMin==null||d.analysisCostMax==null)pending.push('Estimar la horquilla anual según su nivel deportivo');
+ const facts:string[]=[];
+ if(degree&&typeof d.careerRecommended==='boolean')facts.push(`La carrera solicitada (${degree}) ${d.careerRecommended?'se convalida':'no se convalida'} en España según la revisión de Antonio.`);
+ if(budget!=null&&budget>0&&d.analysisCostMin!=null&&d.analysisCostMax!=null)facts.push(`El presupuesto declarado es de ${euros(budget)} anuales y ${budget>=d.analysisCostMin?'alcanza':'no alcanza'} el mínimo de la horquilla estimada de ${euros(d.analysisCostMin)} a ${euros(d.analysisCostMax)} según el nivel deportivo observado.`);
+ const intro=d.decision==='viable'?'Tras cruzar los datos de inscripción y la valoración del evento, Antonio considera que tu proyecto es viable con las condiciones analizadas.':d.decision==='no_viable'?'Tras revisar el perfil deportivo y las condiciones académicas y económicas, Antonio considera que tu proyecto no es viable en las condiciones actuales.':'Tu proyecto queda en duda hasta concretar los datos pendientes. Necesitamos completar la revisión antes de emitir una conclusión definitiva.';
+ return {reason:[intro,...facts].join(' ').slice(0,1200),pending:pending.map(item=>item+'.').join('\n')};
+}

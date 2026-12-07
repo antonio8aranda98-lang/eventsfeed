@@ -1,0 +1,1 @@
+ALTER TABLE `events` ADD `company` text DEFAULT 'united' NOT NULL;

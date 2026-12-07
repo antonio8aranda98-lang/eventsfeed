@@ -37,3 +37,13 @@ const previous=autoDossier(source,{careerRecommended:true,annualCostMin:null,ann
 await assert.rejects(()=>buildDossierPDF({source,data:previous,status:'reviewed',version:1,updated:1},true,assets),'Old recommendation must be reconfirmed as convalidation');
 await assert.rejects(()=>buildDossierPDF({source,data:autoDossier(source,{careerRecommended:null,annualCostMin:null,annualCostMax:null}),status:'reviewed',version:1,updated:1},true,assets),'Career recommendation required');
 console.log('PASS: one-page PDF checks — both years, both career decisions, assets, extremes and missing decision.');
+
+const {makeFinalReview}=await import(dossierURL);
+for (const company of ['hundra','united']) for(const decision of company==='hundra'?['apto','no_apto']:['viable','no_viable','duda']) {
+ const s={...source,event:{...source.event,company},player:{...source.player,currentStudies:'1 Bachiller',desiredDegree:'Business Administration',englishLevel:'b2',budgetAnnualEUR:12000},form:null};
+ const d=makeFinalReview(s,{decision,finalReason:company==='hundra'?'La observación del evento sitúa tu perfil deportivo en la categoría indicada por el entrenador. La decisión de Antonio tiene en cuenta el nivel mostrado y los objetivos deportivos de esta convocatoria.':'La valoración del evento refleja un nivel deportivo compatible con el proyecto planteado. El presupuesto alcanza las opciones estimadas y la revisión académica permite avanzar.',pendingChecks:decision==='duda'?'Confirmar el presupuesto anual disponible y la elección definitiva de estudios.':'',careerRecommended:true,englishReady:false,analysisCostMin:8000,analysisCostMax:12000});
+ const bytes=await buildDossierPDF({source:s,data:d,status:'reviewed',version:1,updated:1},true,assets);
+ assert.equal((await PDFDocument.load(bytes)).getPageCount(),1);
+ writeFileSync(`outputs/onepage/final-${company}-${decision}.pdf`,bytes);
+}
+console.log('PASS: final reports for both brands and all five manual decisions, without exit forms.');

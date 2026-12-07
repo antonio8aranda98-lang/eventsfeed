@@ -1,9 +1,9 @@
 import { env } from 'cloudflare:workers';
-import { categories, demoState, MIN_TEAMS, MAX_TEAMS, parseTeamSettings, mergeTeamSettings } from './model';
+import { categories, demoState, MIN_TEAMS, MAX_TEAMS, parseTeamSettings, mergeTeamSettings, parseBudget } from './model';
 import { allocatePlayers, jerseyNumbers } from './allocation';
 import { normalizeExitAnswers } from './exit-form';
 import { autoDossier } from './dossier-auto';
-import { normalizeDossier, dossierIssues, dossierSourceChanged, type DossierSource } from './dossier';
+import { makeFinalReview, normalizeDossier, dossierIssues, dossierSourceChanged, type DossierSource } from './dossier';
 import { buildEventCSV, eventCSVFilename } from './event-export';
 const encoder = new TextEncoder();
 export async function hash(s: string) { return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(s)))).map(x => x.toString(16).padStart(2, '0')).join(''); }
@@ -26,8 +26,8 @@ async function session(req: Request) { const token = req.headers.get('cookie')?.
     return null;
     const current = await one('SELECT * FROM sessions WHERE hash=? AND expires>?', await hash(token), Date.now());
     if (current && current.role !== 'admin') {
-        const event = await one('SELECT team_count,deleted_at FROM events WHERE id=?', current.event);
-        if (!event || event.deleted_at || (current.role === 'coach' && (current.team < 1 || current.team > event.team_count))) return null;
+        const event = await one('SELECT team_count,deleted_at,company FROM events WHERE id=?', current.event);
+        if (!event || event.deleted_at || (current.role === 'speaker' && event.company === 'hundra') || (current.role === 'coach' && (current.team < 1 || current.team > event.team_count))) return null;
     }
     return current;
 }
@@ -86,8 +86,8 @@ async function route(req: Request, path: string[]) {
             access = await one('SELECT * FROM access WHERE hash=?', await hash(code));
         if (!access) fail('Código incorrecto o acceso revocado.', 401);
         if (access.role !== 'admin') {
-            const event = await one('SELECT team_count,deleted_at FROM events WHERE id=?', access.event);
-            if (!event || event.deleted_at || (access.role === 'coach' && (access.team < 1 || access.team > event.team_count))) fail('Este equipo ya no está activo en el evento.', 401);
+            const event = await one('SELECT team_count,deleted_at,company FROM events WHERE id=?', access.event);
+            if (!event || event.deleted_at || (access.role === 'speaker' && event.company === 'hundra') || (access.role === 'coach' && (access.team < 1 || access.team > event.team_count))) fail('Este equipo ya no está activo en el evento.', 401);
         }
         const token = id() + id();
         await run('INSERT INTO sessions (hash,role,event,team,expires) VALUES (?,?,?,?,?)', await hash(token), access.role, access.event, access.team, now + 43200000);
@@ -116,26 +116,27 @@ async function route(req: Request, path: string[]) {
         if (s.role !== 'speaker') {
             const ps = s.role === 'admin' ? await all('SELECT * FROM players WHERE event=? ORDER BY rowid', selected) : await all('SELECT * FROM players WHERE event=? AND team=? AND attendance=? ORDER BY rowid', selected, s.team, 'present');
             const evals = s.role === 'admin' ? await all('SELECT e.* FROM evaluations e JOIN players p ON p.id=e.player WHERE p.event=?', selected) : await all('SELECT e.* FROM evaluations e JOIN players p ON p.id=e.player WHERE p.event=? AND p.team=? AND p.attendance=?', selected, s.team, 'present');
-            const forms = await all('SELECT f.player,f.status,f.version,f.updated,f.submitted_at,f.data FROM exit_forms f JOIN players p ON p.id=f.player WHERE p.event=?', selected);
+            const forms = s.role === 'admin' ? await all('SELECT f.player,f.status,f.version,f.updated,f.submitted_at,f.data FROM exit_forms f JOIN players p ON p.id=f.player WHERE p.event=?', selected) : [];
             const dossiers = s.role === 'admin' ? await all('SELECT d.* FROM dossiers d JOIN players p ON p.id=d.player WHERE p.event=?', selected) : [];
             players = ps.map(p => { const data = JSON.parse(p.data); if (s.role !== 'admin') {
                 delete data.phone;
                 delete data.city;
-            } const ev = evals.find(e => e.player === p.id), form = forms.find(f => f.player === p.id); const dossier = dossiers.find(d => d.player === p.id); const snapshot = dossier ? JSON.parse(dossier.source) : null; const dd = dossier ? JSON.parse(dossier.data) : null; const fd = s.role === 'admin' && form ? JSON.parse(form.data) : null; return { ...(s.role === 'admin' ? { dossierProfile: { studies: fd?.currentStudies || data.currentStudies || '', degree: fd?.degree || data.desiredDegree || '', english: fd?.english || data.englishLevel || '', budget: fd?.budgetAnnualEUR ?? null } } : {}), ...(dossier ? { dossier: { status: dossier.status, version: dossier.version, formatVersion: dd?.formatVersion, academicDecisionVersion: dd?.academicDecisionVersion, assessmentVersion: dd?.assessmentVersion, analysisCostMin: dd?.analysisCostMin, analysisCostMax: dd?.analysisCostMax, meetingPriority: dd?.meetingPriority, manualDoubt: dd?.manualDoubt, careerRecommended: dd?.careerRecommended, annualCostMin: dd?.annualCostMin, annualCostMax: dd?.annualCostMax, stale: snapshot.player.version !== p.version || (snapshot.form?.version || 0) !== (form?.version || 0) || (snapshot.evaluation?.version || 0) !== (ev?.version || 0) } } : {}), exitForm: form ? { status: form.status, version: form.version, updated: form.updated, submittedAt: form.submitted_at } : undefined, ...data, id: p.id, event: p.event, team: p.team, attendance: p.attendance, version: p.version, goals: p.goals, evaluation: ev ? { ...JSON.parse(ev.data), version: ev.version, updated: ev.updated } : undefined }; });
+                for (const key of ['currentStudies','desiredDegree','englishLevel','budgetAnnualEUR']) delete data[key];
+            } const ev = evals.find(e => e.player === p.id), form = forms.find(f => f.player === p.id); const dossier = dossiers.find(d => d.player === p.id); const snapshot = dossier ? JSON.parse(dossier.source) : null; const dd = dossier ? JSON.parse(dossier.data) : null; const fd = s.role === 'admin' && form ? JSON.parse(form.data) : null; return { ...(s.role === 'admin' ? { dossierProfile: { studies: fd?.currentStudies || data.currentStudies || '', degree: fd?.degree || data.desiredDegree || '', english: fd?.english || data.englishLevel || '', budget: fd?.budgetAnnualEUR ?? data.budgetAnnualEUR ?? null } } : {}), ...(dossier ? { dossier: { finalReviewVersion: dd?.finalReviewVersion, reportCompany: dd?.reportCompany, decision: dd?.decision, finalReason: dd?.finalReason, pendingChecks: dd?.pendingChecks, englishReady: dd?.englishReady, status: dossier.status, version: dossier.version, formatVersion: dd?.formatVersion, academicDecisionVersion: dd?.academicDecisionVersion, assessmentVersion: dd?.assessmentVersion, analysisCostMin: dd?.analysisCostMin, analysisCostMax: dd?.analysisCostMax, meetingPriority: dd?.meetingPriority, manualDoubt: dd?.manualDoubt, careerRecommended: dd?.careerRecommended, annualCostMin: dd?.annualCostMin, annualCostMax: dd?.annualCostMax, stale: (snapshot.event.company || 'united') !== event.company || snapshot.player.version !== p.version || (snapshot.form?.version || 0) !== (form?.version || 0) || (snapshot.evaluation?.version || 0) !== (ev?.version || 0) } } : {}), exitForm: form ? { status: form.status, version: form.version, updated: form.updated, submittedAt: form.submitted_at } : undefined, ...data, id: p.id, event: p.event, team: p.team, attendance: p.attendance, version: p.version, goals: p.goals, evaluation: ev ? { ...JSON.parse(ev.data), version: ev.version, updated: ev.updated } : undefined }; });
         }
-        const news = s.role === 'coach' ? await all('SELECT * FROM news WHERE event=? AND team=? ORDER BY created DESC LIMIT 300', selected, s.team) : await all('SELECT * FROM news WHERE event=? ORDER BY created DESC LIMIT 300', selected);
+        const news = s.role === 'coach' || event.company === 'hundra' ? [] : s.role === 'coach' ? await all('SELECT * FROM news WHERE event=? AND team=? ORDER BY created DESC LIMIT 300', selected, s.team) : await all('SELECT * FROM news WHERE event=? ORDER BY created DESC LIMIT 300', selected);
         return json({ role: s.role, team: s.team, event, events, players, news });
     }
     if (action === 'dossier' && ['GET', 'POST'].includes(req.method)) {
         onlyAdmin(s);
         const pid = req.method === 'GET' ? url.searchParams.get('player') : body.player;
-        const row = await one('SELECT p.*,e.name AS event_name,e.date AS event_date,f.data AS form_data,f.status AS form_status,f.version AS form_version,f.updated AS form_updated,f.submitted_at,v.data AS eval_data,v.version AS eval_version,v.updated AS eval_updated,d.data AS dossier_data,d.source AS dossier_source,d.status AS dossier_status,d.version AS dossier_version,d.updated AS dossier_updated FROM players p JOIN events e ON e.id=p.event LEFT JOIN exit_forms f ON f.player=p.id LEFT JOIN evaluations v ON v.player=p.id LEFT JOIN dossiers d ON d.player=p.id WHERE p.id=?', pid || '');
+        const row = await one('SELECT p.*,e.name AS event_name,e.date AS event_date,e.company AS event_company,f.data AS form_data,f.status AS form_status,f.version AS form_version,f.updated AS form_updated,f.submitted_at,v.data AS eval_data,v.version AS eval_version,v.updated AS eval_updated,d.data AS dossier_data,d.source AS dossier_source,d.status AS dossier_status,d.version AS dossier_version,d.updated AS dossier_updated FROM players p JOIN events e ON e.id=p.event LEFT JOIN exit_forms f ON f.player=p.id LEFT JOIN evaluations v ON v.player=p.id LEFT JOIN dossiers d ON d.player=p.id WHERE p.id=?', pid || '');
         if (!row) fail('Jugador no encontrado.', 404);
         await eventAccess(s, row.event);
         const pd = JSON.parse(row.data);
         const source: DossierSource = {
-            player: { id: row.id, name: pd.name, position: pd.position || '', birthyear: pd.birthyear || '', club: pd.club || '', currentStudies: pd.currentStudies || '', desiredDegree: pd.desiredDegree || '', englishLevel: pd.englishLevel || '', attendance: row.attendance, version: row.version },
-            event: { id: row.event, name: row.event_name, date: row.event_date },
+            player: { id: row.id, name: pd.name, position: pd.position || '', birthyear: pd.birthyear || '', club: pd.club || '', currentStudies: pd.currentStudies || '', desiredDegree: pd.desiredDegree || '', englishLevel: pd.englishLevel || '', budgetAnnualEUR: pd.budgetAnnualEUR ?? null, currentCategory: pd.currentCategory || '', currentLeague: pd.currentLeague || '', attendance: row.attendance, version: row.version },
+            event: { id: row.event, name: row.event_name, date: row.event_date, company: row.event_company },
             evaluation: row.eval_data ? { ...JSON.parse(row.eval_data), version: row.eval_version, updated: row.eval_updated } : null,
             form: row.form_data ? { data: JSON.parse(row.form_data), status: row.form_status, version: row.form_version, updated: row.form_updated, submittedAt: row.submitted_at } : null,
         };
@@ -146,7 +147,8 @@ async function route(req: Request, path: string[]) {
         if (!body.source || dossierSourceChanged(body.source, source)) fail('El formulario o la valoración han cambiado. Cierra y vuelve a abrir el dossier para revisar los datos actuales.', 409);
         let data;
         try {
-            if (body.automatic === true) {
+            if (body.finalReview === true) data = makeFinalReview(source, body.data);
+            else if (body.automatic === true) {
                 const input = body.data || {};
                 if (input.careerRecommended !== null && typeof input.careerRecommended !== 'boolean') fail('Marca si la carrera es recomendable.');
                 for (const key of ['annualCostMin', 'annualCostMax', 'analysisCostMin', 'analysisCostMax']) if (input[key] != null && (typeof input[key] !== 'number' || !Number.isFinite(input[key]) || input[key] < 0 || input[key] > 1000000)) fail('Indica importes válidos en euros.');
@@ -158,12 +160,13 @@ async function route(req: Request, path: string[]) {
         if (body.status === 'reviewed') { const issues = dossierIssues(data!, source); if (issues.length) fail(issues.join(' ')); }
         const now = Date.now();
         // Post-event reviews remain available on closed events. Guard source revisions in the same write.
-        const scope = "EXISTS (SELECT 1 FROM players p JOIN events e ON e.id=p.event WHERE p.id=? AND p.version=? AND e.deleted_at IS NULL AND e.name=? AND e.date=? AND COALESCE((SELECT version FROM exit_forms WHERE player=p.id),0)=? AND COALESCE((SELECT version FROM evaluations WHERE player=p.id),0)=?)";
-        const result = await run(`INSERT INTO dossiers (player,data,source,status,version,updated) SELECT ?,?,?,?,1,? WHERE ${scope} ON CONFLICT(player) DO UPDATE SET data=excluded.data,source=excluded.source,status=excluded.status,version=dossiers.version+1,updated=excluded.updated WHERE dossiers.version=?`, row.id, JSON.stringify(data!), JSON.stringify(source), body.status, now, row.id, row.version, row.event_name, row.event_date, row.form_version || 0, row.eval_version || 0, body.version);
+        const scope = "EXISTS (SELECT 1 FROM players p JOIN events e ON e.id=p.event WHERE p.id=? AND p.version=? AND e.deleted_at IS NULL AND e.name=? AND e.date=? AND e.company=? AND COALESCE((SELECT version FROM exit_forms WHERE player=p.id),0)=? AND COALESCE((SELECT version FROM evaluations WHERE player=p.id),0)=?)";
+        const result = await run(`INSERT INTO dossiers (player,data,source,status,version,updated) SELECT ?,?,?,?,1,? WHERE ${scope} ON CONFLICT(player) DO UPDATE SET data=excluded.data,source=excluded.source,status=excluded.status,version=dossiers.version+1,updated=excluded.updated WHERE dossiers.version=?`, row.id, JSON.stringify(data!), JSON.stringify(source), body.status, now, row.id, row.version, row.event_name, row.event_date, row.event_company, row.form_version || 0, row.eval_version || 0, body.version);
         if (!result.meta.changes) fail('Los datos han cambiado mientras guardabas. Cierra y vuelve a abrir el dossier.', 409);
         return json({ source, record: { data, source, status: body.status, version: body.version + 1, updated: now }, stale: false });
     }
     if (action === 'exit-form' && ['GET', 'POST'].includes(req.method)) {
+        onlyAdmin(s);
         if (!['admin', 'coach'].includes(s.role)) fail('Este acceso no puede consultar formularios.', 403);
         const pid = req.method === 'GET' ? url.searchParams.get('player') : body.player;
         const p = await one('SELECT * FROM players WHERE id=?', pid || '');
@@ -236,13 +239,19 @@ async function route(req: Request, path: string[]) {
         onlyAdmin(s);
         if (!clean(body.name))
             fail('Escribe un nombre para el evento.');
+        if (body.company !== undefined && !['united','hundra'].includes(body.company)) fail('Selecciona la empresa del evento.');
         const event = id();
-        await run('INSERT INTO events (id,name,date,location,status,created) VALUES (?,?,?,?,?,?)', event, clean(body.name), clean(body.date, 10), clean(body.location), 'setup', Date.now());
+        await run('INSERT INTO events (id,name,date,location,status,created,company) VALUES (?,?,?,?,?,?,?)', event, clean(body.name), clean(body.date, 10), clean(body.location), 'setup', Date.now(), body.company || 'united');
         return json({ id: event });
     }
     if (action === 'event' && req.method === 'POST') {
         onlyAdmin(s);
-        await eventAccess(s, body.event);
+        const current = await eventAccess(s, body.event);
+        if (body.company !== undefined) {
+            if (!['united','hundra'].includes(body.company)) fail('Empresa no válida.');
+            await run('UPDATE events SET company=? WHERE id=? AND deleted_at IS NULL', body.company, body.event);
+            return json({ok:true});
+        }
         if (!['setup', 'live', 'closed'].includes(body.status))
             fail('Estado no válido.');
         await run('UPDATE events SET status=? WHERE id=? AND deleted_at IS NULL', body.status, body.event);
@@ -294,6 +303,7 @@ async function route(req: Request, path: string[]) {
         onlyAdmin(s);
         const event = await eventAccess(s, body.event);
         const team = Number(body.team), role = team ? 'coach' : 'speaker';
+        if (team === 0 && event.company === 'hundra') fail('Los eventos de Hundra no tienen speaker.', 403);
         if (team < 0 || team > event.team_count || !Number.isInteger(team))
             fail('Equipo no válido.');
         const administratorHash = (env as any).ADMIN_PASSWORD ? await hash(String((env as any).ADMIN_PASSWORD)) : '';
@@ -356,13 +366,15 @@ async function route(req: Request, path: string[]) {
                 if (matches.length === 1 && clean(p.birthyear)) {
                     const old = JSON.parse(matches[0].data), next = { ...old };
                     for (const field of ['currentStudies', 'desiredDegree', 'englishLevel']) if (!clean(old[field]) && clean(p[field])) next[field] = clean(p[field], 180);
+                    if (old.budgetAnnualEUR == null && p.budgetAnnualEUR != null && String(p.budgetAnnualEUR).trim()) next.budgetAnnualEUR = parseBudget(p.budgetAnnualEUR);
                     if (JSON.stringify(next) !== JSON.stringify(old)) enrichment.push(db().prepare('UPDATE players SET data=?,version=version+1 WHERE id=? AND version=? AND EXISTS (SELECT 1 FROM events WHERE id=? AND deleted_at IS NULL)').bind(JSON.stringify(next), matches[0].id, matches[0].version, body.event));
                 }
                 skipped++;
                 continue;
             }
             seen.add(key(p));
-            const data = Object.fromEntries(['name', 'birthyear', 'club', 'position', 'phone', 'city', 'currentCategory', 'currentLeague', 'currentStudies', 'desiredDegree', 'englishLevel', 'number'].map(k => [k, clean(p[k], k === 'name' ? 180 : 120)]));
+            const data: Record<string,any> = Object.fromEntries(['name', 'birthyear', 'club', 'position', 'phone', 'city', 'currentCategory', 'currentLeague', 'currentStudies', 'desiredDegree', 'englishLevel', 'number'].map(k => [k, clean(p[k], k === 'name' ? 180 : 120)]));
+            data.budgetAnnualEUR = parseBudget(p.budgetAnnualEUR);
             rows.push(db().prepare('INSERT INTO players (id,event,team,attendance,data,version,goals) SELECT ?,?,0,?,?,0,0 WHERE EXISTS (SELECT 1 FROM events WHERE id=? AND deleted_at IS NULL)').bind(id(), body.event, 'pending', JSON.stringify(data), body.event));
         }
         for (let i = 0; i < rows.length; i += 75)
@@ -376,10 +388,12 @@ async function route(req: Request, path: string[]) {
         const event = await eventAccess(s, p.event);
         const old = JSON.parse(p.data);
         const data = { ...old };
+        onlyAdmin(s);
         const fields = s.role === 'admin' ? ['name', 'birthyear', 'club', 'position', 'phone', 'city', 'currentCategory', 'currentLeague', 'currentStudies', 'desiredDegree', 'englishLevel', 'number'] : ['position', 'number'];
         for (const field of fields)
             if (field in body)
                 data[field] = clean(body[field], 180);
+        if (s.role === 'admin' && 'budgetAnnualEUR' in body) data.budgetAnnualEUR = parseBudget(body.budgetAnnualEUR);
         if (!data.name)
             fail('El nombre es obligatorio.');
         const team = s.role === 'admin' && body.team !== undefined ? Number(body.team) : p.team;
@@ -428,6 +442,9 @@ async function route(req: Request, path: string[]) {
         return json({ ok: true });
     }
     if (action === 'news' && req.method === 'POST') {
+        onlyAdmin(s);
+        const companyEvent = await eventAccess(s, body.event);
+        if (companyEvent.company === 'hundra') fail('El speaker solo está disponible en United Sports Agency.', 403);
         const p = body.player ? await playerAccess(s, body.player) : null;
         const e = await eventAccess(s, body.event);
         if (e.status === 'closed')
