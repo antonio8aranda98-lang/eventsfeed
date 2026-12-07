@@ -402,7 +402,7 @@ freshAuto=(await call('dossier?player='+dossierPlayer.id,undefined,admin)).data;
 check((await call('dossier',{player:dossierPlayer.id,version:3,status:'reviewed',automatic:true,source:freshAuto.source,data:{careerRecommended:false}},admin)).status===400,'Premium cannot finalize without individual range');
 autoSaved=await call('dossier',{player:dossierPlayer.id,version:3,status:'reviewed',automatic:true,source:freshAuto.source,data:{careerRecommended:false,annualCostMin:9000,annualCostMax:13500}},admin);
 check(autoSaved.status===200&&autoSaved.data.record.data.departureYear==='2028'&&autoSaved.data.record.data.annualCostMax===13500,'First Bachillerato chooses 2028 regardless of estimated completion year');
-check(autoSaved.data.record.data.careerRecommended===false&&autoSaved.data.record.data.academicVerdict.includes('No recomendamos'),'Not recommended is a valid, distinct decision');
+check(autoSaved.data.record.data.careerRecommended===false&&autoSaved.data.record.data.academicVerdict.includes('no se convalida'),'Not recommended is a valid, distinct decision');
 check((await call('dossier',{player:dossierPlayer.id,version:4,status:'reviewed',automatic:true,source:freshAuto.source,data:{careerRecommended:true,annualCostMin:14000,annualCostMax:9000}},admin)).status===400,'Automatic Premium rejects reversed range');
 let enrichment=await call('import',{event:dossierEvent,players:[{name:'Álex Ficticio',birthyear:'2008',currentStudies:'1 FP medio',desiredDegree:'Business',englishLevel:'B2'}]},admin);
 check(enrichment.data.added===0&&enrichment.data.updated===1,'Exact name and birthyear enrich missing registration data without duplicate player');

@@ -35,9 +35,9 @@ export function feedback(s: DossierSource) {
 export type Decisions = { careerRecommended: boolean | null; annualCostMin: number | null; annualCostMax: number | null };
 export function autoDossier(s: DossierSource, decision: Decisions): DossierData {
   const track = classifyStudies(sourceStudies(s)), level = sourceEnglish(s);
-  const academic = decision.careerRecommended === true ? `Recomendamos explorar ${sourceDegree(s)} en USA. Revisaremos los requisitos de admisión, el plan de estudios y, si procede, el reconocimiento del título en España.` : decision.careerRecommended === false ? `No recomendamos ${sourceDegree(s)} como primera vía en USA para este caso. Conviene estudiar alternativas y revisar las convalidaciones o la habilitación profesional antes de elegir.` : 'Antonio debe marcar si recomienda la carrera solicitada.';
+  const academic = decision.careerRecommended === true ? `${sourceDegree(s)}: se convalida en España, según la revisión realizada por la agencia.` : decision.careerRecommended === false ? `${sourceDegree(s)}: no se convalida en España, según la revisión realizada por la agencia.` : 'Antonio debe confirmar si la carrera se convalida en España.';
   return {
-    formatVersion: 2, careerRecommended: decision.careerRecommended,
+    formatVersion: 2, academicDecisionVersion: 2, careerRecommended: decision.careerRecommended,
     departureYear: track.year, currentStudies: track.studies, eventFeedback: feedback(s),
     sportsVerdict: 'NCAA DI es un objetivo de nivel muy alto para esta etapa. Centraremos la búsqueda en NCAA DII, NAIA y NJCAA, según tu perfil, vídeo, elegibilidad e interés de los entrenadores.',
     targetLeagues: 'NCAA DII, NAIA y NJCAA', scholarshipMin: null, scholarshipMax: null,
@@ -60,13 +60,14 @@ export function autoIssues(d: DossierData, s: DossierSource) {
   if (!classifyStudies(sourceStudies(s)).year) issues.push('Completa o aclara el curso actual en la ficha del jugador.');
   if (!sourceDegree(s)) issues.push('Falta la carrera deseada.');
   if (!sourceEnglish(s)) issues.push('Falta el nivel de inglés.');
-  if (typeof d.careerRecommended !== 'boolean') issues.push('Marca si la carrera es recomendable.');
+  if (d.academicDecisionVersion !== 2) issues.push('Confirma la convalidación con el criterio actualizado.');
+  if (typeof d.careerRecommended !== 'boolean') issues.push('Confirma si la carrera se convalida en España.');
   if (d.departureYear === '2028' && (d.annualCostMin == null || d.annualCostMax == null || d.annualCostMin < 0 || d.annualCostMax < d.annualCostMin)) issues.push('Indica una horquilla de coste anual válida.');
   return issues;
 }
 export const commonCopy = {
   housing: 'El plan habitual combina residencia universitaria y comidas en el campus, cerca del equipo y de las clases. Confirmaremos alojamiento, plan de comidas y servicios incluidos en cada oferta.',
-  insurance: 'Revisaremos la cobertura deportiva para entrenar y competir y el seguro médico fuera del deporte. La universidad puede exigir su póliza para internacionales o aceptar una externa. Coberturas y límites dependen de la póliza.',
+  insurance: 'Seguro médico deportivo y extradeportivo incluido en todas las ofertas. Cobertura para la actividad deportiva y para la asistencia médica fuera del deporte.',
   work: 'Puedes optar a empleos en el campus, según disponibilidad y autorización del centro. Con visado F-1, hasta 20 h/semana durante las clases. Referencia de agencia: unos 600 USD/mes y 4.800 USD/curso; empleo e ingresos no garantizados.',
   spain: 'Referencia anual de la agencia: universidad 1.200 €, fútbol 700 €, inglés 1.000 €, transporte 400 € y comida 3.600 €. Total viviendo en casa: 6.900 €. Si añades 5.400 € de habitación, total: 12.300 €. Comparativa orientativa, según familia y ciudad.',
   services: 'Incluye vídeo, búsqueda de ofertas, apoyo en admisión y visado, seguimiento durante la experiencia y futura representación deportiva al regreso.',

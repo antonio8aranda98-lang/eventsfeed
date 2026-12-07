@@ -147,7 +147,7 @@ export default function Home() {
             const record: DossierRecord = { data, source, status, version: version + 1, updated: Date.now() };
             setDemoDossiers(previous => ({ ...previous, [id]: record })); result = { source, record, stale: false };
         } else result = await api('dossier', { player: id, data, version, status, source, automatic: true });
-        setState(previous => previous ? { ...previous, players: previous.players.map(p => p.id === id ? { ...p, dossier: { status, version: result.record!.version, stale: false, formatVersion: 2, careerRecommended: data.careerRecommended, annualCostMin: result.record!.data.annualCostMin, annualCostMax: result.record!.data.annualCostMax } } : p) } : previous);
+        setState(previous => previous ? { ...previous, players: previous.players.map(p => p.id === id ? { ...p, dossier: { status, version: result.record!.version, stale: false, formatVersion: 2, academicDecisionVersion: 2, careerRecommended: data.careerRecommended, annualCostMin: result.record!.data.annualCostMin, annualCostMax: result.record!.data.annualCostMax } } : p) } : previous);
         return result;
     }
     async function loadExitForm(id: string): Promise<ExitFormRecord | null> {

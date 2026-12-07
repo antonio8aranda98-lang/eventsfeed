@@ -8,7 +8,7 @@ export type DossierSource = {
   form: ExitFormRecord | null;
 };
 export type DossierData = {
-  formatVersion?: 2; careerRecommended?: boolean | null;
+  formatVersion?: 2; academicDecisionVersion?: 2; careerRecommended?: boolean | null;
   departureYear: '' | '2027' | '2028'; currentStudies: string;
   eventFeedback: string; sportsVerdict: string; targetLeagues: string;
   scholarshipMin: number | null; scholarshipMax: number | null;

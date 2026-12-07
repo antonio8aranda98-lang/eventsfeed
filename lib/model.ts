@@ -51,7 +51,7 @@ export type Player = {
     currentStudies?: string; desiredDegree?: string; englishLevel?: string;
     dossierProfile?: { studies: string; degree: string; english: string };
     number?: string;
-    dossier?: { status: 'draft' | 'reviewed'; stale: boolean; version: number; formatVersion?: number; careerRecommended?: boolean | null; annualCostMin?: number | null; annualCostMax?: number | null };
+    dossier?: { status: 'draft' | 'reviewed'; stale: boolean; version: number; formatVersion?: number; academicDecisionVersion?: number; careerRecommended?: boolean | null; annualCostMin?: number | null; annualCostMax?: number | null };
     evaluation?: Evaluation;
     exitForm?: ExitFormSummary;
 };
