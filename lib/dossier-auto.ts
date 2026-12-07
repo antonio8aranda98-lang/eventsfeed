@@ -17,20 +17,55 @@ export function sourceDegree(s: DossierSource) { return s.form?.data.degree?.tri
 export function sourceEnglish(s: DossierSource) { return s.form?.data.english || normalizeEnglish(s.player.englishLevel || ''); }
 export function normalizeEnglish(value: string) { const n = norm(value); if (/\bc1\b/.test(n)) return 'c1'; if (/\bb2\b/.test(n)) return 'b2'; if (/\bb1\b/.test(n)) return 'b1'; return ['none', 'sin nivel', 'ninguno', 'a1', 'a2'].includes(n) ? 'none' : ''; }
 export function feedback(s: DossierSource) {
-  const comment = s.evaluation?.comment?.replace(/\s+/g, ' ').trim() || '';
-  if (comment) {
-    // Extract the trainer's actual words; never infer personality or invent observations.
-    const sentences = comment.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [comment];
-    const improvement = sentences.slice(1).find(sentence => /mejor|trabaj|desarroll|falta|debe|necesit|pulir/.test(norm(sentence)));
-    const selected = improvement ? [sentences[0], improvement] : sentences.slice(0, 2);
-    let summary = '';
-    for (const sentence of selected) { if ((summary + sentence).length > 260) break; summary += sentence; }
-    if (!summary) { const words = comment.split(' '); for (const word of words) { if ((summary + ' ' + word).length > 245) break; summary += (summary ? ' ' : '') + word; } summary += '…'; }
-    return summary.trim();
-  }
-  const scores = s.evaluation?.scores || [], labels = ['físico', 'imagen', 'técnica', 'táctica'];
-  const entries = scores.map((value, i) => ({ value, label: labels[i] })).filter(e => e.value != null).sort((a, b) => b.value! - a.value!);
-  return entries.length ? `La nota más alta del evento fue ${entries[0].label} (${entries[0].value}/10). ${s.evaluation?.category ? 'Categoría orientativa: ' + s.evaluation.category + '.' : 'La valoración de categoría está pendiente.'}` : 'Todavía no hay observaciones del entrenador para resumir.';
+  return feedbackDetails(s).text;
+}
+// Controlled sporting vocabulary: source text is classified, never pasted into the family PDF.
+// Unrecognized wording falls back to actual scores rather than an invented paraphrase.
+export function feedbackDetails(s: DossierSource) {
+  const raw = s.evaluation?.comment || '';
+  const comment = norm(raw).replace(/\bno (?:va|es) mal[oa]?\b/g, 'aceptable').replace(/\bno pierde (?:el )?balon\b/g, 'conserva el balon').replace(/\bsin (fisico|tecnica|ritmo|recorrido) ni (fisico|tecnica|ritmo|recorrido)/g, 'sin $1 sin $2');
+  if (/\b(poca valoracion|sin poder valorar|no (?:se )?puede valorar|no valorable)\b/.test(comment) || /\b(se lesiona|lesionado)\b/.test(comment) && /\b(empezar|inicio|pocos minutos|casi al)\b/.test(comment)) return { text: 'Tu participación fue demasiado breve para emitir una valoración deportiva completa. Será necesario observarte en otra jornada para identificar con rigor tus fortalezas y prioridades de mejora.', basis: 'limited' as const };
+  const good = (topic: string) => new RegExp(`\\b(?:buen[oa]?|muy buen[oa]?|much[oa]|muchisima|gran|aceptable|correct[oa]|asead[oa]) (?:nivel de |calidad en |capacidad de |un poco de )?(?:${topic})\\b`);
+  const weak = (topic: string) => new RegExp(`\\b(?:poc[oa]|sin|mal[oa]? en|mal[oa]?|flojo en|floja en|debil en|no es|no tiene|tampoco tiene|tampoco mucho|le falta|falta|carece de|limitado en|debe mejorar|mejorar|trabajar|reforzar) (?:un poco de |algo de |mucha |mucho |muy |buen |buena |el |la |los |las |su |sus )?(?:${topic})\\b|\\b(?:${topic}) (?:bastante |muy |algo )?(?:floj[oa]|mal[oa]|limitad[oa]|debil)\\b(?! fisicamente)`);
+  type Topic = { name: string; metric: number; positive: RegExp[]; negative: RegExp[] };
+  const topics: Topic[] = [
+    {name:'el manejo del balón',metric:2,positive:[good('control(?:es)?|tecnica|toque(?: de balon)?|calidad|tecnico'),/\b(?:muy tecnico|aseado tecnicamente|bueno tecnicamente|tecnicamente (?:muy )?bien|muy habilidoso|habilidoso con (?:el balon|balon)|con el balon en los pies aceptable|conserva el balon|va sobrado tecnicamente)\b/],negative:[weak('control(?:es)?|tecnica|toque|calidad|tecnico'),/\berratico en (?:los )?controles|\bmal con (?:el )?balon|\bcon (?:el )?balon en los pies (?:muy )?flojo\b/]},
+    {name:'la salida de balón',metric:2,positive:[good('pase|salida de balon|desplazamiento(?: de balon)?|juego de pies|juego depies'),/\b(?:bueno|muy bueno|bien|aceptable) con (?:los )?pies\b|\bbuen[oa] (?:calidad en el )?pase\b/],negative:[weak('pase|salida de balon|juego (?:de ?pies|con los pies)'),/\b(?:mal[oa]?|limitado) con (?:los )?pies\b|\bcon (?:los )?pies limitado\b|\bapenas tiene salidas de balon\b/]},
+    {name:'la lectura del juego',metric:3,positive:[good('lectura(?: del juego)?|vision(?: de juego)?'),/\bmuy organizador|\bjuega (?:muy |bastante )?facil\b|\bjugador ultimo pase\b/],negative:[weak('lectura(?: del juego)?|vision(?: de juego)?')]},
+    {name:'la toma de decisiones',metric:3,positive:[good('toma de decisiones|decisiones')],negative:[weak('toma de decisiones|decisiones'),/\bse lia\b|\b(?:intenta|quiere) hacer mas cosas de las que sabe|\bhace cosas sin sentido\b/]},
+    {name:'el posicionamiento táctico',metric:3,positive:[good('colocacion|posicionamiento|posicion(?: en el campo)?'),/\bsin perder el sitio\b|\bbastante (?:posicional|aplicado en posicion)\b/],negative:[weak('colocacion|posicionamiento'),/\bmal (?:colocado|perfilado)\b|\bsin colocacion\b|\bno se sabe colocar\b|\bpara saber colocarse mejor\b/]},
+    {name:'la velocidad',metric:0,positive:[/\brapido\b|\b(?:tiene|con) velocidad\b|\bpotencia en la carrera\b/,good('velocidad|potencia en la carrera')],negative:[weak('velocidad|rapidez|rapido|potencia en la carrera')]},
+    {name:'la preparación física',metric:0,positive:[good('fisico|despliegue fisico|recorrido'),/\bfisico aceptable\b/,/\b(?:tiene|con) fuerza\b|\bfuerte (?:en|al) (?:los )?choque(?:s)?\b|\bjugador fuerte\b|\bgran fisico\b/],negative:[weak('fisico|fuerza|ritmo'),/\bfloj[oa] fisicamente\b|\bdebil fisicamente\b|\bflojo de cara al cuerpo\b|\ble falta cuerpo\b/]},
+    {name:'la regularidad del rendimiento',metric:-1,positive:[good('continuidad|regularidad')],negative:[weak('continuidad|regularidad')]},
+    {name:'el uno contra uno ofensivo',metric:2,positive:[good('uno contra uno|regate'),/\bextremo (?:habilidoso|desequilibrante)\b|\buno contra uno (?:muy )?(?:bueno|aceptable)\b/],negative:[weak('uno contra uno|regate')]},
+    {name:'la finalización',metric:2,positive:[good('definicion|golpeo'),/\btiene gol\b/],negative:[weak('definicion|golpeo'),/\ble falta definir\b/]},
+    {name:'los movimientos de desmarque',metric:3,positive:[/\bse desmarca bien\b/,good('desmarques?')],negative:[weak('desmarques?')]},
+    {name:'la eficacia en los duelos defensivos',metric:0,positive:[good('contundencia'),/\b(?:muy )?contundente\b|\bmuy bien al corte\b/],negative:[weak('contundencia|contundente|juego defensivo')]},
+    {name:'el trabajo defensivo sin balón',metric:3,positive:[good('trabajo defensivo|recuperacion')],negative:[/\ble cuesta bajar a defender\b|\bpoco trabajo\b|\btampoco mucho trabajo\b/]},
+    {name:'el juego aéreo',metric:2,positive:[good('juego aereo')],negative:[weak('juego aereo')]},
+    {name:'el juego de espaldas',metric:2,positive:[good('juego de espaldas?'),/\bpara jugar de espaldas\b/],negative:[weak('juego de espaldas?')]},
+    {name:'la agilidad',metric:0,positive:[/\b(?:muy |bastante )?agil\b/],negative:[weak('agilidad|agil')]},
+    {name:'la comunicación en el campo',metric:3,positive:[/\b(?:comunica|habla) mucho\b|\bhabla y coloca\b/],negative:[weak('comunicacion')]},
+  ];
+  const negatives = topics.filter(t=>t.negative.some(re=>re.test(comment)));
+  const positives = topics.filter(t=>!negatives.includes(t)&&t.positive.some(re=>re.test(comment)));
+  // Do not turn a negated adjective into praise (e.g. "poco contundente", "no es ágil").
+  const strengths = positives.filter(t=>!new RegExp(`\\b(?:no es|no tiene|poco|nada|sin) (?:muy )?(?:${t.name==='la eficacia en los duelos defensivos'?'contundente':t.name==='la agilidad'?'agil':'(?!)'})\\b`).test(comment));
+  const scores=(s.evaluation?.scores||[]).map((value,i)=>({value,i})).filter(e=>e.i!==1&&typeof e.value==='number'&&Number.isFinite(e.value)&&e.value>=1&&e.value<=10) as {value:number;i:number}[];
+  const highest=[...scores].sort((a,b)=>b.value-a.value),lowest=[...scores].sort((a,b)=>a.value-b.value);
+  const label: Record<number,string>={0:'la preparación física',2:'la ejecución técnica',3:'la comprensión táctica'};
+  const join=(items:string[])=>items.length===1?items[0]:items.slice(0,-1).join(', ')+' y '+items.at(-1);
+  let opening='';
+  if(strengths.length) opening=`Durante el evento mostraste recursos en ${join(strengths.slice(0,2).map(t=>t.name))}.`;
+  else if(highest[0]?.value>=7&&!negatives.some(t=>t.metric===highest[0].i)) opening=`Las puntuaciones del evento destacan ${label[highest[0].i]} como una de tus áreas mejor valoradas.`;
+  const priorities=negatives.slice(0,2).map(t=>t.name);
+  if(!priorities.length) priorities.push(...lowest.filter(e=>e.value<=6&&!strengths.some(t=>t.metric===e.i)).slice(0,2).map(e=>label[e.i]));
+  const improvement=priorities.length?`${opening?'Para seguir progresando, la prioridad es':'Tu desarrollo debe centrarse en'} reforzar ${join(priorities)}.`:'';
+  const followup=!opening&&improvement?'Un trabajo progresivo en estos aspectos marcará el siguiente paso de tu preparación.':'';
+  const text=[opening,improvement,followup].filter(Boolean).join(' ');
+  if(text) return {text,basis: strengths.length||negatives.length?'observations' as const:'scores' as const};
+  if(scores.length) return {text:highest[0].value<7?'La evaluación del evento señala que necesitas consolidar tus bases deportivas antes de afrontar un mayor nivel de exigencia. Un trabajo progresivo en los apartados técnicos, tácticos y físicos orientará tu preparación.':'La evaluación del evento refleja puntuaciones favorables en los apartados deportivos registrados. El objetivo es mantener esa base con un trabajo continuado y contrastar tu evolución en próximas observaciones.',basis:'scores' as const};
+  return {text:'Todavía no hay información deportiva suficiente para redactar una valoración individual. Es necesario completar las observaciones o las puntuaciones del evento.',basis:'insufficient' as const};
 }
 export type Decisions = { careerRecommended: boolean | null; annualCostMin: number | null; annualCostMax: number | null };
 export function autoDossier(s: DossierSource, decision: Decisions): DossierData {

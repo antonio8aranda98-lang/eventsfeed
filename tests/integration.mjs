@@ -390,12 +390,37 @@ check((await call('dossier',{player:dossierPlayer.id,version:2,status:'draft',da
 await call('event-restore',{event:dossierEvent},admin);
 check((await call('dossier?player='+dossierPlayer.id,undefined,admin)).data.record.version===2,'Restore preserves dossier');
 check(dossierModel.programmeTerms('2027').includes('1.996,50')&&dossierModel.programmeTerms('2027').includes('3.993'),'Performance uses confirmed split payments');
+// Family-facing feedback: professional wording, supported observations and no literal internal notes.
+const feedbackOf=(comment,scores=[7,8,7,6])=>autoModel.feedback({evaluation:{comment,scores,category:'Preferente juvenil'}});
+const polished=feedbackOf('Jugador muy técnico con buen golpeo y le falta un poco de físico');
+check(polished.includes('manejo del balón')&&polished.includes('finalización')&&polished.includes('reforzar la preparación física'),'Specific strengths and development priority survive professional redaction');
+check(!polished.includes('Jugador muy técnico')&&!polished.includes('le falta un poco'),'Internal sentences are not copied');
+const negated=feedbackOf('No es muy técnico. Poco contundente. No es ágil.');
+check(!negated.includes('mostraste recursos')&&negated.includes('reforzar'),'Negated technique, duels and agility cannot become praise');
+check(!feedbackOf('Sin buena técnica y sin buena lectura del juego').includes('mostraste recursos'),'Negated positive phrases remain development needs');
+check(feedbackOf('Buen físico pero mal juego de pies').includes('reforzar la salida de balón'),'Contrasting positive and negative observations remain distinct');
+check(feedbackOf('No pierde balón y con los pies no va mal').includes('mostraste recursos'),'Positive double negations are understood without flipping the meaning');
+const limited=feedbackOf('Se lesiona casi al empezar. Poca valoración',[9,9,9,9]);
+check(limited.includes('demasiado breve')&&!limited.includes('lesion'),'Limited observation overrides high marks without publishing medical details');
+const disrespectful=feedbackOf('Jugador pasado de peso, muy flojito, gordo',[3,9,3,3]);
+check(!/peso|flojito|gordo/.test(disrespectful)&&!disrespectful.includes('mostraste recursos'),'Body judgements and derogatory language are not printed');
+check(!feedbackOf('',[3,10,3,3]).includes('favorables'),'Image rating does not imply sporting strengths');
+check(!feedbackOf('',[5,5,5,5]).includes('fortalezas'),'Low tied marks are not flattered as strengths');
+check(feedbackOf('PRIVATE OTHER INFORMATION',[8,4,7,5]).includes('puntuaciones')&&!feedbackOf('PRIVATE OTHER INFORMATION').includes('PRIVATE'),'Unknown wording safely falls back to actual sports scores');
+check(feedbackOf('',[null,null,null,null]).includes('información deportiva suficiente'),'Missing evidence does not produce invented abilities');
+check(!feedbackOf('Buen físico tiene fuerza habla mucho',[5,8,7,6]).includes('reforzar la preparación física'),'A broad score cannot negate an explicitly observed physical strength');
+check(!feedbackOf('Mucha técnica jugador último pase algo débil físicamente').includes('reforzar la salida de balón'),'Weak physically after last pass is not classified as weak passing');
+check(feedbackOf('Aseado técnicamente, un uno contra uno aceptable',[5,5,5,5]).includes('manejo del balón'),'Qualified technical positives are retained even with moderate scores');
+check(feedbackOf('Debe mejorar la continuidad').includes('regularidad del rendimiento')&&!feedbackOf('Debe mejorar la continuidad',[8,8,8,8]).includes('reforzar la preparación física'),'Unqualified continuity is not assumed to be a physical weakness');
+check(feedbackOf('Malo en el juego aéreo').includes('reforzar el juego aéreo'),'Negative aerial play is stated as a development priority');
+check(feedbackOf('Sin físico ni técnica ninguna').includes('manejo del balón'),'Coordinated negations retain both areas of improvement');
+check(autoModel.feedbackDetails({evaluation:{comment:'términos no reconocidos',scores:[7,7,7,7]}}).basis==='scores','Score-only fallback is identified in the editor');
 // Automatic one-page workflow: only degree recommendation and Premium costs are editable decisions.
 let freshAuto=(await call('dossier?player='+dossierPlayer.id,undefined,admin)).data;
 let autoSaved=await call('dossier',{player:dossierPlayer.id,version:2,status:'reviewed',automatic:true,source:freshAuto.source,data:{careerRecommended:true,annualCostMin:null,annualCostMax:null,departureYear:'2028',eventFeedback:'FABRICATED'}},admin);
 check(autoSaved.status===200&&autoSaved.data.record.data.departureYear==='2027'&&autoSaved.data.record.data.formatVersion===2,'Performance generates with one recommendation and server-derived year');
 check(!JSON.stringify(autoSaved.data.record.data).includes('FABRICATED')&&autoSaved.data.record.data.annualCostMin===null,'Client cannot overwrite generated feedback or impose Performance price range');
-check(autoSaved.data.record.data.eventFeedback.includes('Updated source'),'Feedback uses actual current trainer comment');
+check(autoSaved.data.record.data.eventFeedback===autoModel.feedback(autoSaved.data.source)&&!autoSaved.data.record.data.eventFeedback.includes('Updated source'),'Feedback is professionally composed from current sporting evidence rather than copied');
 check((await call('state?event='+dossierEvent,undefined,admin)).data.players[0].dossierProfile.studies==='2.º Bachillerato','Admin list classifies from current exit answers');
 await call('exit-form',{player:dossierPlayer.id,version:1,data:{...answersForDossier,currentStudies:'1.º Bachillerato',expectedGraduationYear:2027},submit:true},admin);
 freshAuto=(await call('dossier?player='+dossierPlayer.id,undefined,admin)).data;
