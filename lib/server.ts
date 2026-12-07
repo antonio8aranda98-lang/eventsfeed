@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers';
 import { categories, demoState, MIN_TEAMS, MAX_TEAMS, parseTeamSettings, mergeTeamSettings } from './model';
 import { allocatePlayers, jerseyNumbers } from './allocation';
 import { normalizeExitAnswers } from './exit-form';
+import { autoDossier } from './dossier-auto';
 import { normalizeDossier, dossierIssues, dossierSourceChanged, type DossierSource } from './dossier';
 import { buildEventCSV, eventCSVFilename } from './event-export';
 const encoder = new TextEncoder();
@@ -115,12 +116,12 @@ async function route(req: Request, path: string[]) {
         if (s.role !== 'speaker') {
             const ps = s.role === 'admin' ? await all('SELECT * FROM players WHERE event=? ORDER BY rowid', selected) : await all('SELECT * FROM players WHERE event=? AND team=? AND attendance=? ORDER BY rowid', selected, s.team, 'present');
             const evals = s.role === 'admin' ? await all('SELECT e.* FROM evaluations e JOIN players p ON p.id=e.player WHERE p.event=?', selected) : await all('SELECT e.* FROM evaluations e JOIN players p ON p.id=e.player WHERE p.event=? AND p.team=? AND p.attendance=?', selected, s.team, 'present');
-            const forms = await all('SELECT f.player,f.status,f.version,f.updated,f.submitted_at FROM exit_forms f JOIN players p ON p.id=f.player WHERE p.event=?', selected);
+            const forms = await all('SELECT f.player,f.status,f.version,f.updated,f.submitted_at,f.data FROM exit_forms f JOIN players p ON p.id=f.player WHERE p.event=?', selected);
             const dossiers = s.role === 'admin' ? await all('SELECT d.* FROM dossiers d JOIN players p ON p.id=d.player WHERE p.event=?', selected) : [];
             players = ps.map(p => { const data = JSON.parse(p.data); if (s.role !== 'admin') {
                 delete data.phone;
                 delete data.city;
-            } const ev = evals.find(e => e.player === p.id), form = forms.find(f => f.player === p.id); const dossier = dossiers.find(d => d.player === p.id); const snapshot = dossier ? JSON.parse(dossier.source) : null; return { ...(dossier ? { dossier: { status: dossier.status, version: dossier.version, stale: snapshot.player.version !== p.version || (snapshot.form?.version || 0) !== (form?.version || 0) || (snapshot.evaluation?.version || 0) !== (ev?.version || 0) } } : {}), exitForm: form ? { status: form.status, version: form.version, updated: form.updated, submittedAt: form.submitted_at } : undefined, ...data, id: p.id, event: p.event, team: p.team, attendance: p.attendance, version: p.version, goals: p.goals, evaluation: ev ? { ...JSON.parse(ev.data), version: ev.version, updated: ev.updated } : undefined }; });
+            } const ev = evals.find(e => e.player === p.id), form = forms.find(f => f.player === p.id); const dossier = dossiers.find(d => d.player === p.id); const snapshot = dossier ? JSON.parse(dossier.source) : null; const dd = dossier ? JSON.parse(dossier.data) : null; const fd = s.role === 'admin' && form ? JSON.parse(form.data) : null; return { ...(s.role === 'admin' ? { dossierProfile: { studies: fd?.currentStudies || data.currentStudies || '', degree: fd?.degree || data.desiredDegree || '', english: fd?.english || data.englishLevel || '' } } : {}), ...(dossier ? { dossier: { status: dossier.status, version: dossier.version, formatVersion: dd?.formatVersion, careerRecommended: dd?.careerRecommended, annualCostMin: dd?.annualCostMin, annualCostMax: dd?.annualCostMax, stale: snapshot.player.version !== p.version || (snapshot.form?.version || 0) !== (form?.version || 0) || (snapshot.evaluation?.version || 0) !== (ev?.version || 0) } } : {}), exitForm: form ? { status: form.status, version: form.version, updated: form.updated, submittedAt: form.submitted_at } : undefined, ...data, id: p.id, event: p.event, team: p.team, attendance: p.attendance, version: p.version, goals: p.goals, evaluation: ev ? { ...JSON.parse(ev.data), version: ev.version, updated: ev.updated } : undefined }; });
         }
         const news = s.role === 'coach' ? await all('SELECT * FROM news WHERE event=? AND team=? ORDER BY created DESC LIMIT 300', selected, s.team) : await all('SELECT * FROM news WHERE event=? ORDER BY created DESC LIMIT 300', selected);
         return json({ role: s.role, team: s.team, event, events, players, news });
@@ -133,7 +134,7 @@ async function route(req: Request, path: string[]) {
         await eventAccess(s, row.event);
         const pd = JSON.parse(row.data);
         const source: DossierSource = {
-            player: { id: row.id, name: pd.name, position: pd.position || '', birthyear: pd.birthyear || '', club: pd.club || '', attendance: row.attendance, version: row.version },
+            player: { id: row.id, name: pd.name, position: pd.position || '', birthyear: pd.birthyear || '', club: pd.club || '', currentStudies: pd.currentStudies || '', desiredDegree: pd.desiredDegree || '', englishLevel: pd.englishLevel || '', attendance: row.attendance, version: row.version },
             event: { id: row.event, name: row.event_name, date: row.event_date },
             evaluation: row.eval_data ? { ...JSON.parse(row.eval_data), version: row.eval_version, updated: row.eval_updated } : null,
             form: row.form_data ? { data: JSON.parse(row.form_data), status: row.form_status, version: row.form_version, updated: row.form_updated, submittedAt: row.submitted_at } : null,
@@ -144,7 +145,14 @@ async function route(req: Request, path: string[]) {
         if ((row.dossier_version || 0) !== body.version) fail('Otro dispositivo ha actualizado el dossier. Cierra y vuelve a abrirlo.', 409);
         if (!body.source || dossierSourceChanged(body.source, source)) fail('El formulario o la valoración han cambiado. Cierra y vuelve a abrir el dossier para revisar los datos actuales.', 409);
         let data;
-        try { data = normalizeDossier(body.data); } catch (error: any) { fail(error.message); }
+        try {
+            if (body.automatic === true) {
+                const input = body.data || {};
+                if (input.careerRecommended !== null && typeof input.careerRecommended !== 'boolean') fail('Marca si la carrera es recomendable.');
+                for (const key of ['annualCostMin', 'annualCostMax']) if (input[key] != null && (typeof input[key] !== 'number' || !Number.isFinite(input[key]) || input[key] < 0 || input[key] > 1000000)) fail('Indica importes válidos en euros.');
+                data = autoDossier(source, { careerRecommended: input.careerRecommended, annualCostMin: input.annualCostMin ?? null, annualCostMax: input.annualCostMax ?? null });
+            } else data = normalizeDossier(body.data);
+        } catch (error: any) { fail(error.message); }
         if (body.status === 'reviewed') { const issues = dossierIssues(data!, source); if (issues.length) fail(issues.join(' ')); }
         const now = Date.now();
         // Post-event reviews remain available on closed events. Guard source revisions in the same write.
@@ -333,32 +341,40 @@ async function route(req: Request, path: string[]) {
             fail('Reabre el evento antes de importar.');
         if (!Array.isArray(body.players) || !body.players.length || body.players.length > 300)
             fail('Importa entre 1 y 300 jugadores.');
-        const existing = await all('SELECT data FROM players WHERE event=?', body.event);
+        const existing = await all('SELECT id,data,version FROM players WHERE event=?', body.event);
         const key = (p: any) => clean(p.name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase() + '|' + clean(p.birthyear);
         const seen = new Set(existing.map(x => key(JSON.parse(x.data))));
-        const rows: any[] = [];
+        const rows: any[] = [], enrichment: any[] = [];
         let skipped = 0;
         for (const p of body.players) {
             if (!clean(p.name))
                 continue;
             if (seen.has(key(p))) {
+                const matches = existing.filter(row => key(JSON.parse(row.data)) === key(p));
+                if (matches.length === 1 && clean(p.birthyear)) {
+                    const old = JSON.parse(matches[0].data), next = { ...old };
+                    for (const field of ['currentStudies', 'desiredDegree', 'englishLevel']) if (!clean(old[field]) && clean(p[field])) next[field] = clean(p[field], 180);
+                    if (JSON.stringify(next) !== JSON.stringify(old)) enrichment.push(db().prepare('UPDATE players SET data=?,version=version+1 WHERE id=? AND version=? AND EXISTS (SELECT 1 FROM events WHERE id=? AND deleted_at IS NULL)').bind(JSON.stringify(next), matches[0].id, matches[0].version, body.event));
+                }
                 skipped++;
                 continue;
             }
             seen.add(key(p));
-            const data = Object.fromEntries(['name', 'birthyear', 'club', 'position', 'phone', 'city', 'currentCategory', 'currentLeague', 'number'].map(k => [k, clean(p[k], k === 'name' ? 180 : 120)]));
+            const data = Object.fromEntries(['name', 'birthyear', 'club', 'position', 'phone', 'city', 'currentCategory', 'currentLeague', 'currentStudies', 'desiredDegree', 'englishLevel', 'number'].map(k => [k, clean(p[k], k === 'name' ? 180 : 120)]));
             rows.push(db().prepare('INSERT INTO players (id,event,team,attendance,data,version,goals) SELECT ?,?,0,?,?,0,0 WHERE EXISTS (SELECT 1 FROM events WHERE id=? AND deleted_at IS NULL)').bind(id(), body.event, 'pending', JSON.stringify(data), body.event));
         }
         for (let i = 0; i < rows.length; i += 75)
             await db().batch([...rows.slice(i, i + 75), db().prepare('UPDATE events SET roster_revision=roster_revision+1 WHERE id=?').bind(body.event)]);
-        return json({ added: rows.length, skipped });
+        let updated = 0;
+        for (let i = 0; i < enrichment.length; i += 75) { const result = await db().batch(enrichment.slice(i, i + 75)); updated += result.reduce((sum: number, entry: any) => sum + entry.meta.changes, 0); }
+        return json({ added: rows.length, skipped, updated });
     }
     if (action === 'player' && req.method === 'POST') {
         const p = await playerAccess(s, body.id);
         const event = await eventAccess(s, p.event);
         const old = JSON.parse(p.data);
         const data = { ...old };
-        const fields = s.role === 'admin' ? ['name', 'birthyear', 'club', 'position', 'phone', 'city', 'currentCategory', 'currentLeague', 'number'] : ['position', 'number'];
+        const fields = s.role === 'admin' ? ['name', 'birthyear', 'club', 'position', 'phone', 'city', 'currentCategory', 'currentLeague', 'currentStudies', 'desiredDegree', 'englishLevel', 'number'] : ['position', 'number'];
         for (const field of fields)
             if (field in body)
                 data[field] = clean(body[field], 180);

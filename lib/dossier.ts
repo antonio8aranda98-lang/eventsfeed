@@ -1,12 +1,14 @@
 import type { Player, EventInfo } from './model';
+import { autoIssues } from './dossier-auto';
 import { englishLevels, type ExitFormRecord } from './exit-form';
 export type DossierSource = {
-  player: Pick<Player, 'id' | 'name' | 'position' | 'birthyear' | 'club' | 'attendance' | 'version'>;
+  player: Pick<Player, 'id' | 'name' | 'position' | 'birthyear' | 'club' | 'attendance' | 'version' | 'currentStudies' | 'desiredDegree' | 'englishLevel'>;
   event: Pick<EventInfo, 'id' | 'name' | 'date'>;
   evaluation: Player['evaluation'] | null;
   form: ExitFormRecord | null;
 };
 export type DossierData = {
+  formatVersion?: 2; careerRecommended?: boolean | null;
   departureYear: '' | '2027' | '2028'; currentStudies: string;
   eventFeedback: string; sportsVerdict: string; targetLeagues: string;
   scholarshipMin: number | null; scholarshipMax: number | null;
@@ -59,6 +61,7 @@ export function normalizeDossier(raw: unknown): DossierData {
   return result;
 }
 export function dossierIssues(d: DossierData, s: DossierSource): string[] {
+  if (d.formatVersion === 2) return autoIssues(d, s);
   const issues: string[] = [];
   if (s.player.attendance !== 'present') issues.push('El jugador debe estar marcado como asistente.');
   if (s.form?.status !== 'submitted') issues.push('Falta el formulario de salida completado.');

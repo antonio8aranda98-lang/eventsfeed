@@ -8,13 +8,15 @@ function prepare(sql){let args=[];return {bind(...values){args=values;return thi
 globalThis.__EF_ENV={ADMIN_PASSWORD:'test-admin-password-not-for-production',DB:{prepare,async batch(statements){if(globalThis.__EF_BEFORE_BATCH){const hook=globalThis.__EF_BEFORE_BATCH;delete globalThis.__EF_BEFORE_BATCH;hook();}sqlite.exec('BEGIN');try{const result=[];for(const s of statements)result.push(await s.run());sqlite.exec('COMMIT');return result;}catch(e){sqlite.exec('ROLLBACK');throw e;}}}};
 const compile=(code)=>'data:text/javascript;base64,'+Buffer.from(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText).toString('base64');
 const exitFormURL=compile(readFileSync('lib/exit-form.ts','utf8'));
-const dossierURL=compile(readFileSync('lib/dossier.ts','utf8').replace("from './exit-form'",`from '${exitFormURL}'`));
+const autoURL=compile(readFileSync('lib/dossier-auto.ts','utf8'));
+const autoModel=await import(autoURL);
+const dossierURL=compile(readFileSync('lib/dossier.ts','utf8').replace("from './dossier-auto'",`from '${autoURL}'`).replace("from './exit-form'",`from '${exitFormURL}'`));
 const dossierModel=await import(dossierURL);
 const modelURL=compile(readFileSync('lib/model.ts','utf8'));const model=await import(modelURL);
 const eventExportURL=compile(readFileSync('lib/event-export.ts','utf8').replace("from './model'",`from '${modelURL}'`).replace("from './exit-form'",`from '${exitFormURL}'`));
 const formationURL=compile(readFileSync('lib/formation.ts','utf8'));
 const allocationURL=compile(readFileSync('lib/allocation.ts','utf8').replace("from './formation'",`from '${formationURL}'`).replace("from './model'",`from '${modelURL}'`));
-const server=readFileSync('lib/server.ts','utf8').replace("import { env } from 'cloudflare:workers';",'const env=globalThis.__EF_ENV;').replace("from './model'",`from '${modelURL}'`).replace("from './allocation'",`from '${allocationURL}'`).replace("from './exit-form'",`from '${exitFormURL}'`).replace("from './event-export'",`from '${eventExportURL}'`).replace("from './dossier'",`from '${dossierURL}'`);
+const server=readFileSync('lib/server.ts','utf8').replace("import { env } from 'cloudflare:workers';",'const env=globalThis.__EF_ENV;').replace("from './model'",`from '${modelURL}'`).replace("from './allocation'",`from '${allocationURL}'`).replace("from './exit-form'",`from '${exitFormURL}'`).replace("from './event-export'",`from '${eventExportURL}'`).replace("from './dossier'",`from '${dossierURL}'`).replace("from './dossier-auto'",`from '${autoURL}'`);
 const {handle,hash}=await import(compile(server));
 let checks=0;const check=(condition,message)=>{assert.ok(condition,message);checks++;};
 async function call(path,body,cookie){const headers={origin:'https://events.test','Content-Type':'application/json','cf-connecting-ip':'test-'+(cookie||body?.code||'public')};if(cookie)headers.cookie=cookie;const res=await handle(new Request('https://events.test/api/'+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined}),path.split('?')[0].split('/'));const text=await res.text();let data=res.headers.get('content-type')?.includes('application/json')?JSON.parse(text):text;return {status:res.status,data,headers:res.headers,cookie:res.headers.get('set-cookie')?.split(';')[0]};}
@@ -388,6 +390,28 @@ check((await call('dossier',{player:dossierPlayer.id,version:2,status:'draft',da
 await call('event-restore',{event:dossierEvent},admin);
 check((await call('dossier?player='+dossierPlayer.id,undefined,admin)).data.record.version===2,'Restore preserves dossier');
 check(dossierModel.programmeTerms('2027').includes('1.996,50')&&dossierModel.programmeTerms('2027').includes('3.993'),'Performance uses confirmed split payments');
+// Automatic one-page workflow: only degree recommendation and Premium costs are editable decisions.
+let freshAuto=(await call('dossier?player='+dossierPlayer.id,undefined,admin)).data;
+let autoSaved=await call('dossier',{player:dossierPlayer.id,version:2,status:'reviewed',automatic:true,source:freshAuto.source,data:{careerRecommended:true,annualCostMin:null,annualCostMax:null,departureYear:'2028',eventFeedback:'FABRICATED'}},admin);
+check(autoSaved.status===200&&autoSaved.data.record.data.departureYear==='2027'&&autoSaved.data.record.data.formatVersion===2,'Performance generates with one recommendation and server-derived year');
+check(!JSON.stringify(autoSaved.data.record.data).includes('FABRICATED')&&autoSaved.data.record.data.annualCostMin===null,'Client cannot overwrite generated feedback or impose Performance price range');
+check(autoSaved.data.record.data.eventFeedback.includes('Updated source'),'Feedback uses actual current trainer comment');
+check((await call('state?event='+dossierEvent,undefined,admin)).data.players[0].dossierProfile.studies==='2.º Bachillerato','Admin list classifies from current exit answers');
+await call('exit-form',{player:dossierPlayer.id,version:1,data:{...answersForDossier,currentStudies:'1.º Bachillerato',expectedGraduationYear:2027},submit:true},admin);
+freshAuto=(await call('dossier?player='+dossierPlayer.id,undefined,admin)).data;
+check((await call('dossier',{player:dossierPlayer.id,version:3,status:'reviewed',automatic:true,source:freshAuto.source,data:{careerRecommended:false}},admin)).status===400,'Premium cannot finalize without individual range');
+autoSaved=await call('dossier',{player:dossierPlayer.id,version:3,status:'reviewed',automatic:true,source:freshAuto.source,data:{careerRecommended:false,annualCostMin:9000,annualCostMax:13500}},admin);
+check(autoSaved.status===200&&autoSaved.data.record.data.departureYear==='2028'&&autoSaved.data.record.data.annualCostMax===13500,'First Bachillerato chooses 2028 regardless of estimated completion year');
+check(autoSaved.data.record.data.careerRecommended===false&&autoSaved.data.record.data.academicVerdict.includes('No recomendamos'),'Not recommended is a valid, distinct decision');
+check((await call('dossier',{player:dossierPlayer.id,version:4,status:'reviewed',automatic:true,source:freshAuto.source,data:{careerRecommended:true,annualCostMin:14000,annualCostMax:9000}},admin)).status===400,'Automatic Premium rejects reversed range');
+let enrichment=await call('import',{event:dossierEvent,players:[{name:'Álex Ficticio',birthyear:'2008',currentStudies:'1 FP medio',desiredDegree:'Business',englishLevel:'B2'}]},admin);
+check(enrichment.data.added===0&&enrichment.data.updated===1,'Exact name and birthyear enrich missing registration data without duplicate player');
+enrichment=await call('import',{event:dossierEvent,players:[{name:'Álex Ficticio',birthyear:'2008',currentStudies:'University'}]},admin);
+check(enrichment.data.updated===0,'Reimport cannot replace academic data already recorded');
+for(const course of ['1 bachiller','1.º Bachillerato','Primero de Bachillerato','1fp medio','1º de FP de grado medio','Primer curso grado medio'])check(autoModel.classifyStudies(course).year==='2028','Premium course alias '+course);
+for(const course of ['2 Bachillerato','1 FP superior','2 FP medio','Universidad','4 ESO'])check(autoModel.classifyStudies(course).year==='2027','Performance course '+course);
+for(const course of ['','1 FP','Bachillerato'])check(autoModel.classifyStudies(course).year==='','Missing or ambiguous studies require data review');
+check(model.autoMap(['Nombre','Curso actual','Carrera deseada','Nivel de inglés']).currentStudies===1,'Registration course column maps automatically');
 await call('logout',{},admin);check((await call('state',undefined,admin)).status===401,'Logout revokes session');
 const csv='\uFEFFNombre;Año nacimiento;Equipo actual;Posición;Teléfono\r\n"Player; Example";2008;"Club ""A""";DFC;123\r\n';const rows=model.parseCSV(csv);check(rows[1][0]==='Player; Example'&&rows[1][2]==='Club "A"','CSV handles quotes, BOM and delimiter');const map=model.autoMap(rows[0]);check(map.name===0&&map.position===3&&map.phone===4,'Import matches actual source headings');check(model.safeCSV([['=SUM(1,2)']]).includes("'=SUM"),'CSV export neutralizes formulas');check(model.categories.length===11,'All eleven requested categories');
 const formation=await import(compile(readFileSync('lib/formation.ts','utf8')));
