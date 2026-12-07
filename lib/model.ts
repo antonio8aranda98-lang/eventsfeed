@@ -61,9 +61,9 @@ export type Player = {
     currentCategory?: string;
     currentLeague?: string;
     currentStudies?: string; desiredDegree?: string; englishLevel?: string;
-    dossierProfile?: { studies: string; degree: string; english: string };
+    dossierProfile?: { studies: string; degree: string; english: string; budget?: number | null };
     number?: string;
-    dossier?: { status: 'draft' | 'reviewed'; stale: boolean; version: number; formatVersion?: number; academicDecisionVersion?: number; careerRecommended?: boolean | null; annualCostMin?: number | null; annualCostMax?: number | null };
+    dossier?: { status: 'draft' | 'reviewed'; stale: boolean; version: number; formatVersion?: number; academicDecisionVersion?: number; assessmentVersion?: number; analysisCostMin?: number | null; analysisCostMax?: number | null; meetingPriority?: boolean; manualDoubt?: boolean; careerRecommended?: boolean | null; annualCostMin?: number | null; annualCostMax?: number | null };
     evaluation?: Evaluation;
     exitForm?: ExitFormSummary;
 };

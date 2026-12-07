@@ -12,7 +12,7 @@ mkdirSync('outputs/onepage',{recursive:true});
 const source={player:{id:'example',name:'Álex García · Ejemplo',position:'MC',birthyear:'2008',club:'Club de ejemplo',attendance:'present',version:1},event:{id:'demo',name:'Evento de ejemplo',date:'2026-12-05'},evaluation:{scores:[7,8,8,7],category:'Preferente juvenil',comment:'Buen control y lectura del juego. Aporta intensidad y ofrece líneas de pase. Debe mejorar la continuidad.',version:1},form:{data:{...emptyExitAnswers('Club de ejemplo','Primera juvenil'),currentStudies:'2.º Bachillerato',degree:'Business Administration',english:'b2',budgetAnnualEUR:12000},status:'submitted',version:1,updated:1,submittedAt:1}};
 for(const year of ['2027','2028'])for(const recommend of [true,false]){
  const s={...source,form:{...source.form,data:{...source.form.data,currentStudies:year==='2028'?'1.º FP grado medio':'2.º Bachillerato',english:recommend?'b2':'b1',degree:recommend?'Business Administration':'Fisioterapia'}}};
- const data=autoDossier(s,{careerRecommended:recommend,annualCostMin:9000,annualCostMax:14000});
+ const data=autoDossier(s,{careerRecommended:recommend,annualCostMin:9000,annualCostMax:14000,analysisCostMin:8000,analysisCostMax:12000});
  const comparison=costComparison(data);
  assert.equal(comparison.base,30000);assert.equal(comparison.spainHome,6900);assert.equal(comparison.spainAway,12300);
  assert.equal(comparison.low,year==='2028'?9000:8000);assert.equal(comparison.high,year==='2028'?14000:12000);
@@ -21,6 +21,13 @@ for(const year of ['2027','2028'])for(const recommend of [true,false]){
  const bytes=await buildDossierPDF(record,true,assets),doc=await PDFDocument.load(bytes);
  assert.equal(doc.getPageCount(),1,'Exactly one A4 page');assert.ok(Math.abs(doc.getPages()[0].getWidth()-595.28)<.1,'Portrait A4');assert.ok(bytes.length<500000,'Compact handout');
  writeFileSync(`outputs/onepage/Ficha-USA-${year}-${recommend?'recomendada':'alternativas'}.pdf`,bytes);
+}
+for(const [label,budget] of [['doute-budget',0],['non-viable-budget',1000],['viable-budget',8000]]){
+ const s={...source,form:{...source.form,data:{...source.form.data,budgetAnnualEUR:budget}}};
+ const data=autoDossier(s,{careerRecommended:true,annualCostMin:null,annualCostMax:null,analysisCostMin:8000,analysisCostMax:12000,meetingPriority:true});
+ const bytes=await buildDossierPDF({source:s,data,status:'reviewed',version:1,updated:1},true,assets);
+ assert.equal((await PDFDocument.load(bytes)).getPageCount(),1,'Viability case fits one sheet: '+label);
+ writeFileSync(`outputs/onepage/Viabilidad-${label}.pdf`,bytes);
 }
 const s={...source,player:{...source.player,name:'María de los Ángeles Fernández de Córdoba y Rodríguez'},evaluation:{...source.evaluation,comment:'Observaciones largas para comprobar el resumen sin inventar. '.repeat(60)},form:{...source.form,data:{...source.form.data,currentStudies:'1 bachiller',degree:'Ingeniería en Sistemas de Telecomunicación y Gestión de Tecnologías de la Información',english:'none'}}};
 const d=autoDossier(s,{careerRecommended:false,annualCostMin:850000,annualCostMax:1000000});

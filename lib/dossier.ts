@@ -9,6 +9,7 @@ export type DossierSource = {
 };
 export type DossierData = {
   formatVersion?: 2; academicDecisionVersion?: 2; careerRecommended?: boolean | null;
+  assessmentVersion?: 1; analysisCostMin?: number | null; analysisCostMax?: number | null; meetingPriority?: boolean; manualDoubt?: boolean;
   departureYear: '' | '2027' | '2028'; currentStudies: string;
   eventFeedback: string; sportsVerdict: string; targetLeagues: string;
   scholarshipMin: number | null; scholarshipMax: number | null;
@@ -21,7 +22,7 @@ export type DossierData = {
 export type DossierRecord = { data: DossierData; source: DossierSource; status: 'draft' | 'reviewed'; version: number; updated: number };
 export type DossierPayload = { source: DossierSource; record: DossierRecord | null; stale: boolean };
 export const programme = (year: DossierData['departureYear']) => year === '2027' ? 'Performance' : year === '2028' ? 'Premium' : 'Pendiente de definir';
-export const euros = (value: number | null | undefined) => value == null ? 'Sin estimación' : new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 2 }).format(value);
+export const euros = (value: number | null | undefined) => value == null ? 'Sin estimación' : new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', minimumFractionDigits: 0, maximumFractionDigits: 2, useGrouping: 'always' }).format(value);
 export function programmeTerms(year: DossierData['departureYear']) {
   if (year === '2027') return 'Performance: primer pago de 1.996,50 € para iniciar la búsqueda de ofertas. Si no aceptas ninguna oferta, no pagas nada más. Si decides aceptar una, abonas otros 1.996,50 €. Total al aceptar: 3.993 €.';
   if (year === '2028') return 'Premium: pago inicial de 3.993 €. Las condiciones universitarias que la agencia se compromete a conseguir deben quedar expresamente recogidas en el contrato.';

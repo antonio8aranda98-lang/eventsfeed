@@ -1,7 +1,7 @@
 import { PDFDocument, rgb, pushGraphicsState, popGraphicsState, rectangle, clip, endPath, type PDFFont } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { dossierIssues, type DossierRecord, type DossierData } from './dossier';
-import { commonCopy, sourceDegree, sourceEnglish } from './dossier-auto';
+import { commonCopy, sourceDegree, sourceEnglish, assessViability } from './dossier-auto';
 export const dossierAssetFiles = ['Barlow-Regular.ttf','Barlow-Bold.ttf','Barlow-Black.ttf','united-symbol.png','football.jpg'] as const;
 export type DossierAssets = Record<typeof dossierAssetFiles[number], Uint8Array>;
 async function loadAssets(): Promise<DossierAssets> {
@@ -37,24 +37,28 @@ export async function buildDossierPDF(record:DossierRecord,demo=false,providedAs
   text('SALIDA PREVISTA',443,63,7.3,bold,C.accent);text('AGOSTO',443,79,10,bold,C.white);text(d.departureYear,439,91,27,heavy,C.white);
   const amount=(n:number)=>new Intl.NumberFormat('es-ES',{maximumFractionDigits:2,useGrouping:'always'}).format(n)+' €';
   const cost=d.departureYear==='2028'?`${amount(d.annualCostMin!)} – ${amount(d.annualCostMax!)}`:'8.000–12.000 €';
-  rect(28,145,539,70,C.blue);text('COSTE ANUAL DESPUÉS DE BECA',43,155,8,bold,C.white);
-  let priceSize=25;while(heavy.widthOfTextAtSize(cost,priceSize)>505)priceSize-=.5;text(cost,42,170,priceSize,heavy,C.white);
-  text(d.departureYear==='2028'?'Horquilla individual. Condiciones acordadas en el contrato.':'Referencia general de agencia. No garantiza una oferta ni un coste individual.',43,204,8.2,normal,C.white);
+  const viability=assessViability(d,s), viabilityColor=color(viability.status==='viable'?'#216743':viability.status==='not_viable'?'#993F34':'#85641B');
+  rect(28,145,539,70,viabilityColor);text('VIABILIDAD DE TU PROYECTO · REVISIÓN DE LA AGENCIA',43,154,8,bold,C.white);
+  text(viability.status==='viable'?'Un proyecto con encaje':viability.status==='not_viable'?'Tu proyecto necesita ajustes':'Primero, confirmar tu encaje',42,168,22,heavy,C.white);
+  paragraph(viability.summary,43,195,505,8.1,C.white);
   const fees=d.departureYear==='2028'?'3.993 € al inicio. Las condiciones universitarias que nos comprometemos a conseguir se recogen en el contrato. Si no se consiguen las condiciones pactadas, devolución íntegra conforme al contrato.':'1.996,50 € para iniciar la búsqueda de ofertas. Otros 1.996,50 € solo si aceptas una. Si ninguna encaja, no pagas nada más. Total si aceptas: 3.993 €.';
   const scores=(s.evaluation?.scores||[]).map((n,i)=>`${['Físico','Imagen','Técnico','Táctico'][i]} ${n??'—'}/10`).join('   ');
   type Section={title:string;body:string;extra?:string};
+  const budgetLine=viability.budgetMissing?'Presupuesto anual: pendiente de confirmar.':`Tu presupuesto anual: ${amount(viability.budget!)}.`;
+  const costLine=d.departureYear==='2028'?`Horquilla anual después de beca: ${cost}. Condiciones acordadas en el contrato.`:'Referencia general de agencia: 8.000–12.000 €/año después de beca. No asegura una oferta ni un coste individual.';
+  const next=viability.budgetMissing?'Confírmanos el presupuesto anual disponible para terminar de revisar tu proyecto.':viability.status==='not_viable'?'Valoremos si puedes ajustar el presupuesto o considerar una alternativa académica.':viability.status==='doubt'?'Completemos los datos pendientes antes de decidir cómo avanzar.':'Revisa esta orientación con tu familia y confírmanos si quieres avanzar con el proceso.';
   const left:Section[]=[
-    {title:'Lo que vimos en el evento',body:d.eventFeedback,extra:s.evaluation?.category?`Nivel observado: ${s.evaluation.category}`:''},
-    {title:'Tu fútbol en USA',body:d.sportsVerdict},
-    {title:'Tus estudios en España',body:d.academicVerdict},
-    {title:'Tu inglés y el Duolingo English Test',body:d.englishVerdict},
-    {title:'Los tiempos de tu proceso',body:d.nextSteps},
+    {title:'Carrera y convalidación',body:d.academicVerdict},
+    {title:'Presupuesto y nivel deportivo',body:budgetLine+' '+viability.economic,extra:costLine},
+    {title:'Tu fútbol universitario',body:'Orientaremos la búsqueda hacia NJCAA, NCAA DII y NAIA, según tu perfil y el interés de los entrenadores. '+d.eventFeedback},
+    {title:'Inglés · Preparación para el examen',body:d.englishVerdict,extra:'El inglés no determina esta valoración de viabilidad.'},
   ];
   const right:Section[]=[
-    {title:'Honorarios de agencia',body:fees+' Es un coste único de agencia, separado del coste anual.',extra:commonCopy.services},
-    {title:'Alojamiento y comida',body:commonCopy.housing},
-    {title:'Seguro médico',body:commonCopy.insurance},
-    {title:'Trabajar durante la experiencia',body:commonCopy.work},
+    {title:'Plan de pagos de la agencia',body:fees+' Es un coste único de agencia, separado del coste anual.',extra:commonCopy.services},
+    {title:'Alojamiento, comidas y seguro',body:commonCopy.housing+' '+commonCopy.insurance},
+    {title:'Los tiempos de tu proceso',body:d.nextSteps},
+    {title:'Trabajo durante la experiencia',body:'Podrás optar a empleo en el campus, según disponibilidad y autorización. Con visado F-1, hasta 20 h/semana durante las clases. El empleo y los ingresos no están garantizados.'},
+    {title:'Tu siguiente paso',body:next},
   ];
   const colW=256, top=239, bottom=627;
   const height=(sections:Section[],size:number)=>sections.reduce((sum,a)=>sum+16+wrap(a.body,colW,size).length*size*1.24+(a.extra?wrap(a.extra,colW,size-.45).length*(size-.45)*1.24+5:0)+9,0);
@@ -66,7 +70,7 @@ export async function buildDossierPDF(record:DossierRecord,demo=false,providedAs
   ['Físico','Imagen','Técnico','Táctico'].forEach((label,i)=>{const x=28+i*138,score=s.evaluation?.scores[i];rect(x,232,124,3,C.line);if(score!=null)rect(x,232,124*score/10,3,C.blue);text(label,x,220,8,normal,C.muted);text(`${score??'—'}/10`,x+88,218,10,bold,C.ink);});
   // All four bars share a zero baseline and the same annual EUR scale.
   const compare=costComparison(d),chartX=204,chartW=237,unit=chartW/compare.scale;
-  rect(28,642,539,167,C.pale);text('El valor de estudiar con beca',41,651,13,heavy,C.ink);
+  rect(28,642,539,167,C.pale);text('Costes anuales de referencia',41,651,13,heavy,C.ink);
   const reduction=compare.reductionMin>0?`Entre ${compare.reductionMin}% y ${compare.reductionMax}% menos que la referencia sin beca`:'Compara el coste anual de tus opciones';
   text(reduction,41,670,8.5,bold,C.blue);
   const chartRows=[{label:'Universidad USA sin beca',min:30000,max:30000,value:'≈ 30.000 €',fill:C.muted},{label:d.departureYear==='2028'?'Tu coste USA después de beca':'USA después de beca (ref.)',min:compare.low,max:compare.high,value:`${amount(compare.low)} – ${amount(compare.high)}`,fill:C.blue},{label:'España viviendo en casa',min:6900,max:6900,value:'6.900 €',fill:C.ink},{label:'España con habitación',min:12300,max:12300,value:'12.300 €',fill:C.muted}];

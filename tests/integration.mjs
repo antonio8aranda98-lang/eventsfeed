@@ -390,6 +390,26 @@ check((await call('dossier',{player:dossierPlayer.id,version:2,status:'draft',da
 await call('event-restore',{event:dossierEvent},admin);
 check((await call('dossier?player='+dossierPlayer.id,undefined,admin)).data.record.version===2,'Restore preserves dossier');
 check(dossierModel.programmeTerms('2027').includes('1.996,50')&&dossierModel.programmeTerms('2027').includes('3.993'),'Performance uses confirmed split payments');
+// Viability follows agency rules; unknown budget and English cannot cause financial rejection.
+const viabilitySource={player:{id:'v',name:'Álex Ficticio',attendance:'present',currentStudies:'2 Bachillerato'},event:{id:'v',name:'Ejemplo',date:''},evaluation:{scores:[8,8,8,8],category:'Nacional juvenil',comment:'Buen control'},form:{status:'submitted',data:{currentStudies:'2 Bachillerato',degree:'Business',english:'none',budgetAnnualEUR:8000}}};
+const viabilityData={departureYear:'2027',academicDecisionVersion:2,careerRecommended:true,analysisCostMin:8000,analysisCostMax:12000};
+let decision=autoModel.assessViability(viabilityData,viabilitySource);
+check(decision.status==='viable'&&decision.economic.includes('parte inferior'),'8000 budget within 8000–12000 is viable with offer condition');
+check(autoModel.assessViability({...viabilityData,analysisCostMin:15000,analysisCostMax:15000},{...viabilitySource,form:{...viabilitySource.form,data:{...viabilitySource.form.data,budgetAnnualEUR:1000}}}).status==='not_viable','1000 budget versus 15000 estimate does not fit');
+for(const amount of [0,null,undefined]){const result=autoModel.assessViability(viabilityData,{...viabilitySource,form:{...viabilitySource.form,data:{...viabilitySource.form.data,budgetAnnualEUR:amount}}});check(result.status==='doubt'&&result.budgetMissing&&result.action==='Pedir presupuesto anual'&&result.message.includes('presupuesto máximo anual'),'Zero or missing budget requires confirmation, not rejection');}
+for(const english of ['none','b1','b2','c1',''])check(autoModel.assessViability(viabilityData,{...viabilitySource,form:{...viabilitySource.form,data:{...viabilitySource.form.data,english}}}).status==='viable','English is informative only: '+english);
+check(autoModel.assessViability({...viabilityData,careerRecommended:false},viabilitySource).status==='not_viable','Confirmed non-convalidable degree blocks current academic project');
+check(autoModel.assessViability({...viabilityData,careerRecommended:null},viabilitySource).status==='doubt','Unreviewed career remains in doubt');
+check(autoModel.assessViability({...viabilityData,analysisCostMin:null,analysisCostMax:null},viabilitySource).status==='doubt','Generic price is never substituted for individual sports estimate');
+check(autoModel.assessViability({...viabilityData,meetingPriority:true,analysisCostMin:15000,analysisCostMax:15000},viabilitySource).status==='not_viable','Manual meeting priority does not override insufficient budget');
+check(autoModel.assessViability({...viabilityData,meetingPriority:true},viabilitySource).action==='Priorizar reunión','Antonio manually prioritizes meetings');
+check(autoModel.assessViability({...viabilityData,manualDoubt:true},viabilitySource).status==='doubt','Manual review flag keeps a case in doubt');
+check(autoModel.assessViability(viabilityData,{...viabilitySource,evaluation:null}).status==='doubt','A sporting estimate without event evaluation is not enough for green status');
+const internalEstimate=autoModel.autoDossier(viabilitySource,{careerRecommended:true,annualCostMin:1,annualCostMax:2,analysisCostMin:15000,analysisCostMax:18000,meetingPriority:true});
+check(internalEstimate.annualCostMin===null&&internalEstimate.analysisCostMin===15000&&internalEstimate.meetingPriority,'2027 retains internal estimate without changing family price terms');
+const premiumSource={...viabilitySource,form:{...viabilitySource.form,data:{...viabilitySource.form.data,currentStudies:'1 Bachillerato'}}};
+const sameRange=autoModel.autoDossier(premiumSource,{careerRecommended:true,annualCostMin:9000,annualCostMax:12000,analysisCostMin:1000,analysisCostMax:2000});
+check(sameRange.analysisCostMin===sameRange.annualCostMin,'2028 uses one range for both assessment and family PDF');
 // Family-facing feedback: professional wording, supported observations and no literal internal notes.
 const feedbackOf=(comment,scores=[7,8,7,6])=>autoModel.feedback({evaluation:{comment,scores,category:'Preferente juvenil'}});
 const polished=feedbackOf('Jugador muy técnico con buen golpeo y le falta un poco de físico');
@@ -449,6 +469,16 @@ check(model.importTable([['Nombre','Año nacimiento','Estudios / curso actual'],
 check(model.importTable([['Nombre y apellidos','Año nacimiento','¿Qué estás estudiando actualmente?'],['Player One','2008','1 FP MEDIO']]).hasHeaders,'Registration questions are recognized as headers');
 check(model.importTable(noHeaders,true).rows.length===2,'Header selection can be overridden explicitly');
 check(model.autoMap(['Nombre','Nota media actual de 3,4 ESO y 1,2 Bachiller o 1,2 FP']).currentStudies===-1,'Grade history must not be mapped as current course');
+const beforeAnalysis=(await call('dossier?player='+dossierPlayer.id,undefined,admin)).data;
+const savedAnalysis=await call('dossier',{player:dossierPlayer.id,version:beforeAnalysis.record.version,status:'draft',automatic:true,source:beforeAnalysis.source,data:{careerRecommended:null,annualCostMin:null,annualCostMax:null,analysisCostMin:null,analysisCostMax:null,meetingPriority:true,manualDoubt:true}},admin);
+check(savedAnalysis.status===200&&savedAnalysis.data.record.data.meetingPriority&&savedAnalysis.data.record.data.manualDoubt,'Incomplete analysis and manual meeting priority persist without requiring PDF');
+const afterAnalysis=(await call('state?event='+dossierEvent,undefined,admin)).data.players[0];
+check(afterAnalysis.dossier.meetingPriority&&afterAnalysis.dossierProfile.budget===answersForDossier.budgetAnnualEUR,'Admin list receives manual priority and actual form budget');
+const freshViabilityCoach=(await call('login',{code:dossierPIN})).cookie;
+check(!(await call('state',undefined,freshViabilityCoach)).data.players[0].dossierProfile,'Coach polling does not leak viability budget projection');
+check((await call('dossier',{player:dossierPlayer.id,version:savedAnalysis.data.record.version,status:'draft',automatic:true,source:savedAnalysis.data.source,data:{careerRecommended:true,analysisCostMin:20000,analysisCostMax:10000}},admin)).status===400,'Reversed analysis range is rejected even in draft');
+const oldClientAnalysis=await call('dossier',{player:dossierPlayer.id,version:savedAnalysis.data.record.version,status:'draft',automatic:true,source:savedAnalysis.data.source,data:{careerRecommended:true,annualCostMin:null,annualCostMax:null}},admin);
+check(oldClientAnalysis.status===200&&oldClientAnalysis.data.record.data.meetingPriority&&oldClientAnalysis.data.record.data.manualDoubt,'Older open clients preserve manual priority and review flags they do not know');
 await call('logout',{},admin);check((await call('state',undefined,admin)).status===401,'Logout revokes session');
 const csv='\uFEFFNombre;Año nacimiento;Equipo actual;Posición;Teléfono\r\n"Player; Example";2008;"Club ""A""";DFC;123\r\n';const rows=model.parseCSV(csv);check(rows[1][0]==='Player; Example'&&rows[1][2]==='Club "A"','CSV handles quotes, BOM and delimiter');const map=model.autoMap(rows[0]);check(map.name===0&&map.position===3&&map.phone===4,'Import matches actual source headings');check(model.safeCSV([['=SUM(1,2)']]).includes("'=SUM"),'CSV export neutralizes formulas');check(model.categories.length===11,'All eleven requested categories');
 const formation=await import(compile(readFileSync('lib/formation.ts','utf8')));

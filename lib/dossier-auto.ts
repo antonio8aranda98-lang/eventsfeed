@@ -67,16 +67,44 @@ export function feedbackDetails(s: DossierSource) {
   if(scores.length) return {text:highest[0].value<7?'La evaluación del evento señala que necesitas consolidar tus bases deportivas antes de afrontar un mayor nivel de exigencia. Un trabajo progresivo en los apartados técnicos, tácticos y físicos orientará tu preparación.':'La evaluación del evento refleja puntuaciones favorables en los apartados deportivos registrados. El objetivo es mantener esa base con un trabajo continuado y contrastar tu evolución en próximas observaciones.',basis:'scores' as const};
   return {text:'Todavía no hay información deportiva suficiente para redactar una valoración individual. Es necesario completar las observaciones o las puntuaciones del evento.',basis:'insufficient' as const};
 }
-export type Decisions = { careerRecommended: boolean | null; annualCostMin: number | null; annualCostMax: number | null };
+export type Decisions = { careerRecommended: boolean | null; annualCostMin: number | null; annualCostMax: number | null; analysisCostMin?: number | null; analysisCostMax?: number | null; meetingPriority?: boolean; manualDoubt?: boolean };
+export type Viability = { status: 'viable' | 'not_viable' | 'doubt'; label: string; reasons: string[]; budget: number | null; min: number | null; max: number | null; budgetMissing: boolean; action: string; summary: string; economic: string; message: string };
+export function assessViability(d: Partial<DossierData>, s: DossierSource): Viability {
+  const degree=sourceDegree(s), hasDegree=!!degree&&!/^(por decidir|sin indicar|no se|pendiente)$/i.test(degree.trim());
+  const budget=s.form?.data.budgetAnnualEUR, budgetMissing=typeof budget!=='number'||!Number.isFinite(budget)||budget<=0;
+  const min=d.analysisCostMin??(d.departureYear==='2028'?d.annualCostMin:null)??null, max=d.analysisCostMax??(d.departureYear==='2028'?d.annualCostMax:null)??null;
+  const rangeValid=typeof min==='number'&&Number.isFinite(min)&&min>=0&&typeof max==='number'&&Number.isFinite(max)&&max>=min;
+  const blocked:string[]=[], pending:string[]=[];
+  if(!hasDegree) pending.push('Confirmar carrera deseada');
+  else if(d.academicDecisionVersion!==2||typeof d.careerRecommended!=='boolean') pending.push('Revisar convalidación');
+  else if(!d.careerRecommended) blocked.push('La carrera solicitada no se convalida');
+  if(budgetMissing) pending.push('Confirmar presupuesto');
+  if(!rangeValid) pending.push('Estimar coste según nivel deportivo');
+  if(!budgetMissing&&rangeValid&&budget!<min!) blocked.push('El presupuesto está por debajo del coste mínimo estimado');
+  if(!s.evaluation||s.evaluation.scores.length!==4||!s.evaluation.scores.every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=1&&n<=10)) pending.push('Completar valoración deportiva');
+  if(s.form?.status!=='submitted') pending.push('Completar formulario');
+  if(!classifyStudies(sourceStudies(s)).year) pending.push('Confirmar curso y fecha de salida');
+  if(d.manualDoubt) pending.unshift('Revisión manual de Antonio');
+  const status=d.manualDoubt?'doubt':blocked.length?'not_viable':pending.length?'doubt':'viable';
+  const reasons=status==='not_viable'?blocked:status==='doubt'?[...pending,...blocked]:['Carrera convalidable y presupuesto compatible con la estimación deportiva'];
+  const label=status==='viable'?'Viable con los datos actuales':status==='not_viable'?'No viable en las condiciones actuales':'En duda · Pendiente de confirmar';
+  const economic=budgetMissing?'Falta confirmar tu presupuesto anual disponible. Un importe de 0 € o sin respuesta se considera pendiente, no un presupuesto validado.':!rangeValid?'Estamos pendientes de concretar el coste estimado según tu nivel deportivo para compararlo con tu presupuesto.':budget!<min!?'Tu presupuesto está por debajo del mínimo estimado para las opciones que valoramos según tu nivel deportivo. Es necesario ampliar presupuesto o replantear las opciones.':budget!<max!?'Tu presupuesto permite explorar opciones dentro de la parte inferior de la horquilla estimada. El encaje dependerá de conseguir una oferta que no supere tu presupuesto.':'Tu presupuesto cubre la horquilla estimada según tu nivel deportivo. El coste definitivo dependerá de la oferta y de los conceptos incluidos.';
+  const summary=status==='viable'?'Tu proyecto presenta un encaje inicial favorable: la carrera se convalida y tu presupuesto permite explorar opciones acordes con la valoración deportiva.':status==='not_viable'?'Con la carrera o el presupuesto actuales, tu proyecto necesita ajustes antes de iniciar la búsqueda de universidad.': 'Necesitamos completar o confirmar algunos datos antes de valorar el encaje de tu proyecto en USA.';
+  const action=d.meetingPriority?'Priorizar reunión':status==='viable'?'Enviar informe y proponer siguiente paso':blocked.some(r=>r.includes('carrera'))?'Consultar alternativa académica':budgetMissing?'Pedir presupuesto anual':status==='not_viable'?'Consultar si puede ampliar presupuesto':'Completar análisis con Antonio';
+  const first=s.player.name.trim().split(/\s+/)[0]||'jugador';
+  const message=`Hola, ${first}. `+(status==='viable'?'Tras revisar tus datos y la valoración del evento, vemos un encaje inicial favorable para tu proyecto en USA. Tu presupuesto permite buscar opciones acordes a tu perfil y la carrera elegida se convalida en España. El siguiente paso es revisar contigo el informe y decidir si quieres avanzar.':blocked.some(r=>r.includes('carrera'))?`La carrera que has indicado (${degree}) no se convalida en España según nuestra revisión. Para avanzar con ese objetivo necesitamos valorar otra opción académica. ¿Estarías dispuesto a considerar alguna alternativa?`:budgetMissing?'Para terminar de valorar tu proyecto en USA, necesitamos confirmar qué presupuesto máximo anual podéis asumir tú o tu familia, después de beca, para universidad, alojamiento, comidas y seguro. En tu formulario aparece 0 € o no consta una respuesta. ¿Qué importe o rango anual sería realista para vosotros?':status==='not_viable'?'Tras revisar tu perfil deportivo y presupuesto, el importe anual indicado queda por debajo del mínimo que estimamos para tus opciones actuales. Antes de avanzar, necesitamos saber si sería posible ampliar ese presupuesto o replantear el proyecto. ¿Podríais valorar algún ajuste?':'Estamos revisando la carrera, el presupuesto y tu valoración deportiva para concretar si tu proyecto en USA encaja. Aún hay información o condiciones que debemos confirmar antes de proponerte el siguiente paso.');
+  return {status,label,reasons,budget:budgetMissing?null:budget!,min:rangeValid?min:null,max:rangeValid?max:null,budgetMissing,action,summary,economic,message};
+}
 export function autoDossier(s: DossierSource, decision: Decisions): DossierData {
   const track = classifyStudies(sourceStudies(s)), level = sourceEnglish(s);
   const academic = decision.careerRecommended === true ? `${sourceDegree(s)}: se convalida en España, según la revisión realizada por la agencia.` : decision.careerRecommended === false ? `${sourceDegree(s)}: no se convalida en España, según la revisión realizada por la agencia.` : 'Antonio debe confirmar si la carrera se convalida en España.';
-  return {
+  const data: DossierData = {
     formatVersion: 2, academicDecisionVersion: 2, careerRecommended: decision.careerRecommended,
+    assessmentVersion: 1, analysisCostMin: track.year==='2028'?decision.annualCostMin:decision.analysisCostMin??null, analysisCostMax: track.year==='2028'?decision.annualCostMax:decision.analysisCostMax??null, meetingPriority: decision.meetingPriority===true, manualDoubt: decision.manualDoubt===true,
     departureYear: track.year, currentStudies: track.studies, eventFeedback: feedback(s),
     sportsVerdict: 'NCAA DI es un objetivo de nivel muy alto para esta etapa. Centraremos la búsqueda en NCAA DII, NAIA y NJCAA, según tu perfil, vídeo, elegibilidad e interés de los entrenadores.',
     targetLeagues: 'NCAA DII, NAIA y NJCAA', scholarshipMin: null, scholarshipMax: null,
-    englishVerdict: level === 'b2' || level === 'c1' ? `Nivel declarado ${level.toUpperCase()}: preparado para afrontar el Duolingo English Test. Haz una prueba de práctica para confirmar el nivel y la puntuación que exige la universidad.` : level === 'b1' ? 'Nivel declarado B1: recomendamos preparar el Duolingo English Test y realizar una prueba de práctica antes del examen.' : level === 'none' ? 'Necesitas preparación de inglés antes de afrontar el Duolingo English Test.' : 'Falta tu nivel de inglés para orientar la preparación del Duolingo English Test.',
+    englishVerdict: level === 'b2' || level === 'c1' ? `Nivel declarado ${level.toUpperCase()}: apto para afrontar el Duolingo English Test según el nivel declarado. Haz una prueba de práctica para confirmar el nivel y la puntuación que exige la universidad.` : level === 'b1' ? 'Nivel declarado B1: no apto todavía como orientación inicial; recomendamos preparar el Duolingo English Test y realizar una prueba de práctica antes del examen.' : level === 'none' ? 'Preparación estimada: no apto todavía. Necesitas preparación de inglés antes de afrontar el Duolingo English Test.' : 'Inglés pendiente de confirmar. No modifica la viabilidad académica y económica; debemos conocerlo para orientar la preparación del Duolingo English Test.',
     academicVerdict: academic, recognitionScope: '',
     budgetVerdict: track.year === '2028' ? 'Horquilla individual de coste anual después de beca, indicada por la agencia. Las condiciones comprometidas se recogen en el contrato.' : 'Referencia general de nuestra experiencia: entre 8.000 y 12.000 € anuales después de beca. No es una oferta ni una garantía de precio individual. El importe depende de las ofertas recibidas.',
     annualCostMin: track.year === '2028' ? decision.annualCostMin : null, annualCostMax: track.year === '2028' ? decision.annualCostMax : null,
@@ -86,6 +114,8 @@ export function autoDossier(s: DossierSource, decision: Decisions): DossierData 
     nextSteps: track.year === '2028' ? '2027: preparar vídeo y examen de inglés, con objetivo de tenerlos listos en septiembre. Otoño-navidades de 2027: comparar opciones universitarias. Enero-marzo de 2028: documentación y cita de visado según disponibilidad. Agosto de 2028: salida prevista.' : 'Prioridad inmediata: vídeo de mejores jugadas y examen de inglés. Después: presentar el perfil, comparar ofertas y elegir universidad. Primavera-verano de 2027: admisión, documentación y visado según citas disponibles. Agosto de 2027: salida prevista.',
     reviewer: 'Antonio',
   };
+  const viability=assessViability(data,s); data.budgetVerdict=viability.economic; data.finalVerdict=viability.summary;
+  return data;
 }
 export function autoIssues(d: DossierData, s: DossierSource) {
   const issues: string[] = [];
@@ -94,7 +124,6 @@ export function autoIssues(d: DossierData, s: DossierSource) {
   if (!s.evaluation || !(s.evaluation.comment || s.evaluation.category || s.evaluation.scores.some(n => n !== null))) issues.push('Falta la valoración del evento.');
   if (!classifyStudies(sourceStudies(s)).year) issues.push('Completa o aclara el curso actual en la ficha del jugador.');
   if (!sourceDegree(s)) issues.push('Falta la carrera deseada.');
-  if (!sourceEnglish(s)) issues.push('Falta el nivel de inglés.');
   if (d.academicDecisionVersion !== 2) issues.push('Confirma la convalidación con el criterio actualizado.');
   if (typeof d.careerRecommended !== 'boolean') issues.push('Confirma si la carrera se convalida en España.');
   if (d.departureYear === '2028' && (d.annualCostMin == null || d.annualCostMax == null || d.annualCostMin < 0 || d.annualCostMax < d.annualCostMin)) issues.push('Indica una horquilla de coste anual válida.');
