@@ -33,6 +33,18 @@ export function mergeTeamSettings(current: TeamSettings, changes: unknown, count
     return next;
 }
 export const metrics = ['Físico', 'Imagen', 'Técnico', 'Táctico'];
+export type RankingCriterion = 'average' | '0' | '1' | '2' | '3';
+export function evaluationRanking(players: Player[], event: string, criterion: RankingCriterion = 'average') {
+    const present = players.filter(p => p.event === event && p.attendance === 'present');
+    const complete = (p: Player) => p.evaluation?.scores.length === 4 && p.evaluation.scores.every(n => typeof n === 'number' && Number.isFinite(n) && n >= 1 && n <= 10);
+    const sorted = present.filter(complete).map(player => {
+        const scores = player.evaluation!.scores as number[];
+        const average = scores.reduce((sum, n) => sum + n, 0) / 4;
+        return { player, average, score: criterion === 'average' ? average : scores[Number(criterion)] };
+    }).sort((a, b) => b.score - a.score || a.player.name.localeCompare(b.player.name, 'es') || a.player.id.localeCompare(b.player.id));
+    let rank = 0;
+    return { rows: sorted.map((row, i) => { if (!i || row.score !== sorted[i - 1].score) rank = i + 1; return { ...row, rank }; }), pending: present.filter(p => !complete(p)) };
+}
 export type Player = {
     id: string;
     event: string;

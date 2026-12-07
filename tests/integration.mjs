@@ -471,5 +471,23 @@ check(availability.slots.find(s=>s.id==='gk').players.length===0,'Moving a playe
 footballers[0].position='DC';
 availability=formation.teamAvailability(footballers,2);
 check(availability.slots.find(s=>s.id==='st').players[0].id==='a','Position edits update new-team pitch');
+// Event ranking uses complete scores, exact means, equal weights and shared ranks.
+const rankingPlayer=(id,scores,extra={})=>({id,name:id,event:'ranking',team:1,attendance:'present',evaluation:{scores,category:'',comment:'',version:1},...extra});
+const rankPlayers=[rankingPlayer('Zulu',[8,8,7,7]),rankingPlayer('Alpha',[8,8,7,7]),rankingPlayer('Lower',[7,7,7,7]),rankingPlayer('Quarter',[7,8,7,7]),rankingPlayer('Missing',[10,10,null,10]),rankingPlayer('Absent',[10,10,10,10],{attendance:'absent'}),rankingPlayer('Other',[10,10,10,10],{event:'other'})];
+let ranked=model.evaluationRanking(rankPlayers,'ranking');
+check(ranked.rows.map(r=>r.player.id).join(',')==='Alpha,Zulu,Quarter,Lower','Ranking sorts exact mean descending with stable alphabetic tie display');
+check(ranked.rows.map(r=>r.rank).join(',')==='1,1,3,4','Tied players share rank and following rank reflects their position');
+check(ranked.rows[2].average===7.25&&ranked.rows[0].average===7.5,'Average uses all four equally weighted marks without premature rounding');
+check(ranked.pending.length===1&&ranked.pending[0].id==='Missing','Incomplete evaluations stay outside ranking rather than receiving zero');
+check(ranked.rows.length===4,'Absent and other-event players are excluded, missing category does not invalidate four complete marks');
+check(rankPlayers[0].id==='Zulu','Ranking does not mutate original roster order');
+ranked=model.evaluationRanking(rankPlayers,'ranking','1');
+check(ranked.rows[2].score===8&&ranked.rows[2].rank===1,'Individual metric ordering uses selected score and preserves ties');
+const invalid=[rankingPlayer('Zero',[0,8,8,8]),rankingPlayer('NaN',[NaN,8,8,8]),rankingPlayer('Short',[8,8,8]),rankingPlayer('High',[11,8,8,8])];
+check(model.evaluationRanking(invalid,'ranking').rows.length===0,'Invalid or structurally incomplete notes cannot enter ranking');
+rankPlayers[2].evaluation.scores=[10,10,10,10];
+check(model.evaluationRanking(rankPlayers,'ranking').rows[0].player.id==='Lower','Updated evaluation immediately reorders ranking');
+check(model.evaluationRanking(rankPlayers,'other').rows.length===1,'Changing event isolates its ranking');
+check(model.evaluationRanking([],'empty').rows.length===0,'Empty event has an empty ranking');
 console.log(`PASS: ${checks} integration checks — permissions, persistence, conflicts, imports, speaker, sessions.`);
 sqlite.close();
